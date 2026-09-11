@@ -1,8 +1,10 @@
-Pangu100Pro-SoC
+# Pangu100Pro-SoC
+
 基于自研 RISC-V 的边缘 AI 加速 SoC，以盘古 100pro+ 为目标板卡的项目工程。
 
-目录结构
+## 目录结构
 
+```text
 Pangu100Pro-SoC/
 ├── README.md            项目总览与公告要点
 ├── docs/                公告原文与拆解文档
