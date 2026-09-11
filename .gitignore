@@ -1,0 +1,61 @@
+# ===== 编辑器 / IDE =====
+.vscode/
+.idea/
+*.swp
+*~
+
+# ===== 操作系统 =====
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===== RTL 仿真产物 =====
+sim/work/
+sim/obj_dir/
+*.vcd
+*.fst
+*.vpd
+*.wlf
+*.shm
+simv
+simv.*
+
+# ===== 综合 / 布局布线产物（紫光同创 PDS）=====
+constr/prj/
+constr/*.pds
+constr/*.pdsproj
+constr/*.adt
+constr/*.prj
+*.bit
+*.fs
+*.sed
+*.sbit
+pds_work/
+pnr/
+
+# ===== 软件编译产物 =====
+sw/**/build/
+*.o
+*.d
+*.a
+*.elf
+*.bin
+*.hex
+*.map
+*.lst
+
+# ===== Python / 脚本 =====
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# ===== 通用临时文件 =====
+*.tmp
+*.bak
+*.orig
+*.log
+*.rpt
+
+# ===== 例外（保留需要入库的报告）=====
+!docs/**/*.md
