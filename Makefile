@@ -54,7 +54,7 @@ LDFLAGS := -T $(PROJ)/sw/common/link.ld -Wl,--no-warn-rwx-segments
 LDLIBS  :=
 
 .PHONY: help toolcheck sw coremark sim sim-verbose lint fmt fmt-check riscv-tests riscv-test riscv-test-mi sizes \
-        pds-env pds-license pds-project synth devmap pnr timing bit clean distclean
+        pds-env pds-license pds-project synth devmap pnr timing bit check check-full clean distclean
 .DEFAULT_GOAL := help
 
 # 不要把 .elf 当作可丢弃的中间文件（否则链式规则会删掉它）
@@ -98,6 +98,10 @@ help:
 	@echo "    pnr           布局布线"
 	@echo "    timing        时序报告（看 WNS/TNS）"
 	@echo "    bit           生成码流 .sbit"
+	@echo ""
+	@echo "  提交门禁"
+	@echo "    check         toolcheck + lint + fmt-check + sim（快速）"
+	@echo "    check-full    再加 riscv-test 全量（约 2 分钟）"
 	@echo ""
 	@echo "  清理"
 	@echo "    clean         删除 build/"
@@ -377,6 +381,21 @@ timing:
 
 bit:
 	@$(PDS_RUN) gen_bit_stream $(PDS_PROJ)
+
+# ============================================================
+# 提交门禁
+# ============================================================
+check: toolcheck lint fmt-check sim
+	@echo ""
+	@echo "============================================================"
+	@echo " *** 提交门禁通过（未跑 riscv-test，用 make check-full 跑全量）***"
+	@echo "============================================================"
+
+check-full: check riscv-test
+	@echo ""
+	@echo "============================================================"
+	@echo " *** 全量验证通过 ***"
+	@echo "============================================================"
 
 # ============================================================
 # 清理
