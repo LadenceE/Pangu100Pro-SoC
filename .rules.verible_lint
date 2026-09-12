@@ -1,0 +1,14 @@
+# ============================================================
+# Verible lint 规则配置
+#
+# 用法：verible-verilog-lint --rules_config=.rules.verible_lint <files>
+# 已在 Makefile 的 lint 目标中接好。
+#
+# 唯一偏离 Google SystemVerilog 默认风格的地方：
+# 参数与常量使用全大写（默认要求 CamelCase）。
+# RTL 代码里 WIDTH / DEPTH / MEM_BYTES 这类写法远比 Width 常见。
+#
+# 合法取值为 {CamelCase, ALL_CAPS}；多个选项用 ; 分隔。
+# ============================================================
+
+parameter-name-style=parameter_style:ALL_CAPS;localparam_style:ALL_CAPS
