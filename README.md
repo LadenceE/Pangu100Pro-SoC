@@ -1,34 +1,97 @@
 # Pangu100Pro-SoC
 
-基于自研 RISC-V 的边缘 AI 加速 SoC，以盘古 100pro+ 为目标板卡的项目工程。
-RV32I的架构选型： 5级流水线（IF/ID/EX/MEM/WB）、单发射、顺序执行。
-使用开发板：盘古100pro+
-提分点：
-1.支持 2 路组相联的指令与数据 Cache
-2.动态分支预测器BTB
-3.完整的 RISC-V 异常/中断处理机制
+基于自研 RISC-V 的边缘 AI 加速 SoC，目标板卡 **盘古100Pro+**。
+
+| 项目 | 内容 |
+|---|---|
+| 架构选型 | RV32I（+ Zicsr/Zifencei），5 级流水线 IF/ID/EX/MEM/WB，单发射，顺序执行 |
+| 目标板卡 | 盘古100Pro+（MES2L676-100HP） |
+| FPGA 器件 | **紫光同创 Logos-2 `PG2L100H-6IFBG676`**（28nm，99900 LUT4 / 66600 LUT6） |
+| 工具链 | PDS 2022.2-SP6.7.1（紫光同创）+ riscv64-unknown-elf-gcc 14.2.0 |
+| 比赛 | 2026 全国大学生嵌入式芯片与系统设计竞赛 · FPGA 创新设计赛道 · 紫光同创杯 · 选题一 |
+
+## 提分点
+
+1. 支持 2 路组相联的指令与数据 Cache
+2. 动态分支预测器 BTB
+3. 完整的 RISC-V 异常/中断处理机制
+
+## 快速开始
+
+```bash
+source scripts/env.sh     # 载入工程内工具链（无需 sudo）
+make toolcheck            # 工具链自检
+make sw                   # 编译 sw/ 下的程序
+make sim                  # 跑仿真
+make riscv-tests          # 编译官方 riscv-tests（58 个镜像）
+make coremark             # 编译 CoreMark
+make help                 # 全部可用目标
+```
 
 ## 目录结构
 
 ```text
 Pangu100Pro-SoC/
-├── .gitignore
-├── README.md            项目总览与公告要点
-├── constr/              紫光同创 PDS 工程与 ILA 约束
-├── docs/                大赛文档与 RISC-V 手册
-│   ├── FPGA 创新设计赛道通知.pdf
-│   ├── FPGA 创新设计赛道选题指南（深圳市紫光同创电子有限公司）.pdf
-│   └── unpriv-isa-asciidoc.pdf
+├── Makefile             顶层构建（toolcheck/sw/sim/lint/riscv-tests/synth/...）
+├── constr/              紫光同创 PDS 工程与约束
+│   ├── top.fdc          引脚 + 时序约束（PAP_* 语法，引脚待填）
+│   └── design.pds       由 scripts/gen_pds_project.py 生成，勿手改
+├── docs/
+│   ├── PLAN.md                    分阶段实施计划与验收标准
+│   ├── TOOLCHAIN.md               ★ 环境与工具链选型（含关键踩坑）
+│   ├── RESEARCH_PDS_TOOLCHAIN.md  PDS 工具链调研（一手取证）
+│   ├── RESEARCH_BOARD_DOWNLOADER.md  下载器 / J12 引脚 / 码流格式
+│   ├── RESEARCH_OPENSOURCE_PANGO_RISCV.md  开源工程对照与许可证
+│   └── RESEARCH_PANGU100PRO_CONSOLIDATED.md 汇总
 ├── rtl/                 RTL 设计
-│   ├── ai/              边缘 AI 加速单元
-│   ├── bus/             总线与突发传输（Burst）
+│   ├── core/            RV32I 五级流水线核        ← 下一步（阶段 1）
 │   ├── cache/           2 路组相联 I/D Cache
-│   ├── core/            RV32I 五级流水线核
-│   └── periph/          基础外设（UART、GPIO 等）
-├── scripts/             构建与辅助脚本
-├── sim/                 仿真测试平台
-├── sw/                  软件与底层
-│   ├── ai-app/          AI 应用场景
-│   └── coremark/        CoreMark 环境
-└── test/                测试用例与波形分析
+│   ├── bus/             总线与突发传输（Burst）
+│   ├── periph/          基础外设（UART、GPIO 等）
+│   └── ai/              边缘 AI 加速单元
+├── scripts/
+│   ├── env.sh                    统一 PATH 与 ISA/器件变量
+│   ├── elf2hex.py                ELF → $readmemh hex
+│   ├── build_riscv_tests.sh      编译官方测试套件
+│   ├── gen_pds_project.py        生成 PDS 工程文件
+│   └── pds_build.sh              PDS 批处理封装（综合/PnR/时序/码流）
+├── sim/
+│   ├── model/mem_model.sv        Harvard 双端口存储模型
+│   └── tb/tb_flow_smoke.sv       仿真流程冒烟测试
+├── sw/
+│   ├── common/          crt0 与链接脚本（.tohost 对齐 riscv-tests 约定）
+│   ├── hello/           冒烟程序
+│   ├── coremark/        CoreMark v1.01 + rv32i 移植层
+│   └── ai-app/          AI 应用场景
+└── test/                测试用例与波形归档
 ```
+
+工具链全部解包在 `.tools/`（gitignored，约 6 GB），不入库。
+
+## 当前进度
+
+`docs/PLAN.md` **阶段 0（环境与骨架）** 与 **阶段 1（单周期 RV32I）** 均已验收：
+
+| 目标 | 结果 |
+|---|---|
+| `make toolcheck` | 9 项全绿 |
+| `make sw` / `make coremark` | 交叉编译通过 |
+| `make sim` | 全部 testbench PASS |
+| `make lint` / `make fmt-check` | PASS |
+| **`make riscv-test`** | **官方 riscv-tests `rv32ui-p-*` 42 PASS / 0 FAIL** ← 阶段 1 验收判据 |
+
+RTL 交付在 `rtl/core/`（约 1090 行可综合 SystemVerilog）：单周期数据通路、
+全 RV32I 指令、Zicsr/Zifencei、M-mode CSR、异常处理、非对齐访存。
+
+**下一步是阶段 2**：把单周期改成 5 级流水线（IF/ID/EX/MEM/WB），
+验收判据是同一套 42 个测试仍然全 PASS。
+
+## 三个必须先解决的硬前提
+
+| # | 事项 | 说明 |
+|---|---|---|
+| 1 | **PDS License** | PDS 已在 WSL 内跑通，但综合被 license 拦下（`E: Flow-0183`）。Lite 版**不支持** PG2L100H，必须申请。限期授权，注意别过期。见 `docs/TOOLCHAIN.md` §3.3 |
+| 2 | **真实引脚约束** | `constr/top.fdc` 里的 `TODO_*` 需替换为真实引脚，来源是板卡资料包（需注册逻辑矩阵社区） |
+| 3 | **JTAG 下载器** | 板卡**没有板载下载器**，需自备 FTDI 方案下载器插 J12。见 `docs/RESEARCH_BOARD_DOWNLOADER.md` |
+
+详细的环境说明、踩坑记录与资源入口见 **`docs/TOOLCHAIN.md`**。
