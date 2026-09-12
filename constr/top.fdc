@@ -1,0 +1,78 @@
+# ============================================================
+# 顶层引脚与时序约束（Pango Fabric Design Constraints）
+#
+# ⚠️ 重要：下面的 PAP_IO_LOC 全是【占位值】，必须替换成真实引脚。
+#    真实引脚号只能从板卡资料包里的原理图 / 官方例程得到：
+#      https://szlogicmatrix.com/forum-post/410.html （需微信登录）
+#    板卡：盘古100Pro+ / MES2L676-100HP / PG2L100H-6IFBG676
+#
+# 语法要点（PDS 会把每个 IO 都做检查）：
+#   每个 IO 必须给全 LOC + VCCIO + IOSTANDARD 三项，
+#   缺任意一项会报 ConstraintEditor-0040。
+#
+# 注意与 Xilinx XDC 的区别：
+#   - 没有 set_property / PACKAGE_PIN，改用 define_attribute
+#   - 属性前缀是 PAP_
+#   - 时钟用 create_clock（这点与 SDC 一致）
+# ============================================================
+
+
+# ------------------------------------------------------------
+# 时钟
+# ------------------------------------------------------------
+# 目标主频。这是 CoreMark 计分公式里的 Frequency，必须与实际一致：
+#     Score = CoreMark_Iterations / Total_Time × Frequency
+# 先按 50 MHz（周期 20 ns）约束，综合出时序余量后再逐步提高。
+create_clock -name clk -period 20.000 -waveform {0.000 10.000} [get_ports {clk}]
+
+
+# ------------------------------------------------------------
+# 全局复位（低有效）
+# ------------------------------------------------------------
+define_attribute {p:rst_n} {PAP_IO_DIRECTION} {INPUT}
+define_attribute {p:rst_n} {PAP_IO_LOC} {TODO_RST_N}
+define_attribute {p:rst_n} {PAP_IO_VCCIO} {3.3}
+define_attribute {p:rst_n} {PAP_IO_STANDARD} {LVCMOS33}
+
+
+# ------------------------------------------------------------
+# 时钟输入
+# ------------------------------------------------------------
+define_attribute {p:clk} {PAP_IO_DIRECTION} {INPUT}
+define_attribute {p:clk} {PAP_IO_LOC} {TODO_CLK}
+define_attribute {p:clk} {PAP_IO_VCCIO} {3.3}
+define_attribute {p:clk} {PAP_IO_STANDARD} {LVCMOS33}
+
+
+# ------------------------------------------------------------
+# UART（板载 Type-C 经 CP2102 转 UART，用于 CoreMark 结果输出）
+# 板上有 USB 转 UART，但【没有】板载 JTAG，下载需外接下载器
+# 见 docs/RESEARCH_BOARD_DOWNLOADER.md
+# ------------------------------------------------------------
+define_attribute {p:uart_tx} {PAP_IO_DIRECTION} {OUTPUT}
+define_attribute {p:uart_tx} {PAP_IO_LOC} {TODO_UART_TX}
+define_attribute {p:uart_tx} {PAP_IO_VCCIO} {3.3}
+define_attribute {p:uart_tx} {PAP_IO_STANDARD} {LVCMOS33}
+define_attribute {p:uart_tx} {PAP_IO_DRIVE} {8}
+define_attribute {p:uart_tx} {PAP_IO_SLEW} {FAST}
+
+define_attribute {p:uart_rx} {PAP_IO_DIRECTION} {INPUT}
+define_attribute {p:uart_rx} {PAP_IO_LOC} {TODO_UART_RX}
+define_attribute {p:uart_rx} {PAP_IO_VCCIO} {3.3}
+define_attribute {p:uart_rx} {PAP_IO_STANDARD} {LVCMOS33}
+
+
+# ------------------------------------------------------------
+# LED（板卡状态指示）
+# ------------------------------------------------------------
+define_attribute {p:led[0]} {PAP_IO_DIRECTION} {OUTPUT}
+define_attribute {p:led[0]} {PAP_IO_LOC} {TODO_LED0}
+define_attribute {p:led[0]} {PAP_IO_VCCIO} {3.3}
+define_attribute {p:led[0]} {PAP_IO_STANDARD} {LVCMOS33}
+define_attribute {p:led[0]} {PAP_IO_DRIVE} {8}
+
+define_attribute {p:led[1]} {PAP_IO_DIRECTION} {OUTPUT}
+define_attribute {p:led[1]} {PAP_IO_LOC} {TODO_LED1}
+define_attribute {p:led[1]} {PAP_IO_VCCIO} {3.3}
+define_attribute {p:led[1]} {PAP_IO_STANDARD} {LVCMOS33}
+define_attribute {p:led[1]} {PAP_IO_DRIVE} {8}
