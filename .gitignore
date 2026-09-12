@@ -8,6 +8,8 @@
 .DS_Store
 Thumbs.db
 desktop.ini
+# Windows「从网络下载」标记（NTFS 备用数据流，跟着文件一起被拷进来）
+*:Zone.Identifier
 
 # ===== RTL 仿真产物 =====
 sim/work/
@@ -21,19 +23,32 @@ simv
 simv.*
 
 # ===== 综合 / 布局布线产物（紫光同创 PDS）=====
+# Pango 的产物扩展名与 Xilinx/Altera 不同（依据见 docs/RESEARCH_PDS_TOOLCHAIN.md §2）：
+#   .sbit  带 header，直接下载进 FPGA
+#   .bin   无 header，给 MCU 用
+#   .sfc   写 QSPI Flash
+# 注意：.bit 与 .fs 在 Pango 工具链中【不存在】，不要沿用 Xilinx 的习惯。
 constr/prj/
-constr/*.pds
 constr/*.pdsproj
 constr/*.adt
 constr/*.prj
-*.bit
-*.fs
-*.sed
 *.sbit
+*.sfc
+*.sed
 pds_work/
 pnr/
 
+# ===== 第三方自带内容 =====
+# CoreMark 上游附带的 Doxygen 自动生成文档（可由源码重新生成）
+sw/coremark/docs/
+
+# ===== 调研缓存（体积大，不入库）=====
+.research-cache/
+.pds-research/
+pds-linux-programmer-research/
+
 # ===== 软件编译产物 =====
+build/
 sw/**/build/
 *.o
 *.d
@@ -56,6 +71,13 @@ venv/
 *.orig
 *.log
 *.rpt
+
+# ===== 本地工具链（用户态解包，体积大，不入库）=====
+.tools/
+
+# ===== 测试产物 =====
+# riscv-tests 的失败日志由 scripts/run_riscv_tests.sh 生成，属产物
+test/riscv-tests-logs/
 
 # ===== 例外（保留需要入库的报告）=====
 !docs/**/*.md
