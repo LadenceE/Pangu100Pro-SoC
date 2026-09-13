@@ -97,12 +97,12 @@ make riscv-test          # 两个都跑
 **下一步是阶段 4**：M-mode 异常/中断精确提交（软件/定时器/外部中断、
 `mret` 恢复），验收判据是 `rv32mi-p-*` PASS。
 
-## 三个必须先解决的硬前提
+## 硬前提状态
 
-| # | 事项 | 说明 |
+| # | 事项 | 状态 |
 |---|---|---|
-| 1 | **PDS License** | PDS 已在 WSL 内跑通，但综合被 license 拦下（`E: Flow-0183`）。Lite 版**不支持** PG2L100H，必须申请。限期授权，注意别过期。见 `docs/TOOLCHAIN.md` §3.3 |
-| 2 | **真实引脚约束** | `constr/top.fdc` 里的 `TODO_*` 需替换为真实引脚，来源是板卡资料包（需注册逻辑矩阵社区） |
-| 3 | **JTAG 下载器** | 板卡**没有板载下载器**，需自备 FTDI 方案下载器插 J12。见 `docs/RESEARCH_BOARD_DOWNLOADER.md` |
+| 1 | **PDS License** | 🔄 已提交申请，等 3 个工作日。PDS 已在 WSL 内跑通，但综合被 license 拦下（`E: Flow-0183`）。Lite 版**不支持** PG2L100H，必须申请。限期授权，注意别过期。见 `docs/TOOLCHAIN.md` §3.3 |
+| 2 | ~~真实引脚约束~~ | ✅ **已解决**。从官方配套资料包的 demo 里取到，已填入 `constr/top.fdc` 并逐项与官方交叉核对。**板子时钟 27 MHz**、`clk`=D18、`rst_n`=C22、`uart_tx`=C24、`uart_rx`=B24。见 `docs/TOOLCHAIN.md` §9 |
+| 3 | **JTAG 下载器** | ⬜ 走**远程实验平台则不需要**（板子在企业侧）；只在自购实体板时才要。板卡本身无板载下载器，需 FTDI 方案插 J12 |
 
 详细的环境说明、踩坑记录与资源入口见 **`docs/TOOLCHAIN.md`**。

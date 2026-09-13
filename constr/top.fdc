@@ -1,78 +1,157 @@
 # ============================================================
 # 顶层引脚与时序约束（Pango Fabric Design Constraints）
 #
-# ⚠️ 重要：下面的 PAP_IO_LOC 全是【占位值】，必须替换成真实引脚。
-#    真实引脚号只能从板卡资料包里的原理图 / 官方例程得到：
-#      https://szlogicmatrix.com/forum-post/410.html （需微信登录）
-#    板卡：盘古100Pro+ / MES2L676-100HP / PG2L100H-6IFBG676
+# 板卡：盘古100Pro+ / MES2L676-100HP / PG2L100H-6IFBG676
 #
-# 语法要点（PDS 会把每个 IO 都做检查）：
-#   每个 IO 必须给全 LOC + VCCIO + IOSTANDARD 三项，
-#   缺任意一项会报 ConstraintEditor-0040。
+# 【引脚来源】官方配套资料包里的 demo，不是猜的：
+#     2026FPGA创新设计竞赛紫光同创杯资料包/
+#       盘古100Pro+开发板（MES2L676-100HP）配套资料/2_Demo/
+#         2_8_uart_test.rar    -> uart_test.fdc    (clk/uart_tx/uart_rx/led)
+#         4_1_led_test.rar     -> led_test.fdc     (clk/rstn/led)
+#         2_7_key_led_test.rar -> key_led_test.fdc (key/led)
+#   副本已存到 .tools/board/（gitignored）供对照。
 #
-# 注意与 Xilinx XDC 的区别：
-#   - 没有 set_property / PACKAGE_PIN，改用 define_attribute
-#   - 属性前缀是 PAP_
-#   - 时钟用 create_clock（这点与 SDC 一致）
+# 【时钟 27 MHz 的来源】三个独立证据吻合：
+#     1) LED demo：CNT_MAX = 13_500_000，2×13.5M = 27M 周期 = 1Hz 闪烁
+#     2) UART demo：BPS_NUM = 234，27_000_000 / 115200 = 234.4
+#     3) PLL demo 的 IP 配置直接写 CLKIN_FREQ = 27.0
+#
+# 【语法要点】每个 IO 必须给全 LOC + VCCIO + IOSTANDARD，
+#   缺一项报 ConstraintEditor-0040；输入不需要 DRIVE/SLEW。
+#   官方 demo 还带 PAP_IO_NONE {TRUE}，一并对齐。
+#
+# ⚠️ 与 Xilinx XDC 的区别：没有 set_property / PACKAGE_PIN，
+#    改用 define_attribute，属性前缀 PAP_。
 # ============================================================
 
 
 # ------------------------------------------------------------
-# 时钟
+# 时序约束
+#
+# 27 MHz = 37.037 ns。这是**输入晶振**频率；本设计目前还没加 PLL，
+# 所以 CPU 直接跑在 27 MHz 上，这里就按 27 MHz 约束。
+#
+# 加 PLL 提频后（阶段 7 冲 CoreMark 分数时），把 period 改成
+# 1000/f，并让 create_clock 指向 PLL 的输出网络。
+#
+# ⚠️ 官方 demo 里【完全没有】时钟约束 —— PDS 会自动补一条
+#    `-period 1000`（1 MHz）并报 SDC-2025 警告。竞赛要冲主频，
+#    这一条必须自己写。
 # ------------------------------------------------------------
-# 目标主频。这是 CoreMark 计分公式里的 Frequency，必须与实际一致：
-#     Score = CoreMark_Iterations / Total_Time × Frequency
-# 先按 50 MHz（周期 20 ns）约束，综合出时序余量后再逐步提高。
-create_clock -name clk -period 20.000 -waveform {0.000 10.000} [get_ports {clk}]
+create_clock -name clk -period 37.037 -waveform {0.000 18.519} [get_ports {clk}]
 
 
 # ------------------------------------------------------------
-# 全局复位（低有效）
-# ------------------------------------------------------------
-define_attribute {p:rst_n} {PAP_IO_DIRECTION} {INPUT}
-define_attribute {p:rst_n} {PAP_IO_LOC} {TODO_RST_N}
-define_attribute {p:rst_n} {PAP_IO_VCCIO} {3.3}
-define_attribute {p:rst_n} {PAP_IO_STANDARD} {LVCMOS33}
-
-
-# ------------------------------------------------------------
-# 时钟输入
+# 时钟输入  D18
 # ------------------------------------------------------------
 define_attribute {p:clk} {PAP_IO_DIRECTION} {INPUT}
-define_attribute {p:clk} {PAP_IO_LOC} {TODO_CLK}
+define_attribute {p:clk} {PAP_IO_LOC} {D18}
 define_attribute {p:clk} {PAP_IO_VCCIO} {3.3}
 define_attribute {p:clk} {PAP_IO_STANDARD} {LVCMOS33}
+define_attribute {p:clk} {PAP_IO_NONE} {TRUE}
+
+
+# ------------------------------------------------------------
+# 复位（低有效）  C22
+# 官方 demo 里叫 rstn，这里按我们的命名叫 rst_n
+# ------------------------------------------------------------
+define_attribute {p:rst_n} {PAP_IO_DIRECTION} {INPUT}
+define_attribute {p:rst_n} {PAP_IO_LOC} {C22}
+define_attribute {p:rst_n} {PAP_IO_VCCIO} {3.3}
+define_attribute {p:rst_n} {PAP_IO_STANDARD} {LVCMOS33}
+define_attribute {p:rst_n} {PAP_IO_NONE} {TRUE}
 
 
 # ------------------------------------------------------------
 # UART（板载 Type-C 经 CP2102 转 UART，用于 CoreMark 结果输出）
-# 板上有 USB 转 UART，但【没有】板载 JTAG，下载需外接下载器
+# 注意：板上有 USB 转 UART，但【没有】板载 JTAG 下载器
 # 见 docs/RESEARCH_BOARD_DOWNLOADER.md
 # ------------------------------------------------------------
 define_attribute {p:uart_tx} {PAP_IO_DIRECTION} {OUTPUT}
-define_attribute {p:uart_tx} {PAP_IO_LOC} {TODO_UART_TX}
+define_attribute {p:uart_tx} {PAP_IO_LOC} {C24}
 define_attribute {p:uart_tx} {PAP_IO_VCCIO} {3.3}
 define_attribute {p:uart_tx} {PAP_IO_STANDARD} {LVCMOS33}
 define_attribute {p:uart_tx} {PAP_IO_DRIVE} {8}
-define_attribute {p:uart_tx} {PAP_IO_SLEW} {FAST}
+define_attribute {p:uart_tx} {PAP_IO_NONE} {TRUE}
+define_attribute {p:uart_tx} {PAP_IO_SLEW} {SLOW}
 
 define_attribute {p:uart_rx} {PAP_IO_DIRECTION} {INPUT}
-define_attribute {p:uart_rx} {PAP_IO_LOC} {TODO_UART_RX}
+define_attribute {p:uart_rx} {PAP_IO_LOC} {B24}
 define_attribute {p:uart_rx} {PAP_IO_VCCIO} {3.3}
 define_attribute {p:uart_rx} {PAP_IO_STANDARD} {LVCMOS33}
+define_attribute {p:uart_rx} {PAP_IO_NONE} {TRUE}
 
 
 # ------------------------------------------------------------
-# LED（板卡状态指示）
+# 按键（本设计暂未使用，列在这里备用；引脚同样取自官方 demo）
+#   key[0] = C23   —— 官方 key_led_test.fdc 里只用到这一个
+#   板上共 5 个用户按键 + 1 个硬件复位键
+# ------------------------------------------------------------
+
+
+# ------------------------------------------------------------
+# LED x8
 # ------------------------------------------------------------
 define_attribute {p:led[0]} {PAP_IO_DIRECTION} {OUTPUT}
-define_attribute {p:led[0]} {PAP_IO_LOC} {TODO_LED0}
+define_attribute {p:led[0]} {PAP_IO_LOC} {A20}
 define_attribute {p:led[0]} {PAP_IO_VCCIO} {3.3}
 define_attribute {p:led[0]} {PAP_IO_STANDARD} {LVCMOS33}
 define_attribute {p:led[0]} {PAP_IO_DRIVE} {8}
+define_attribute {p:led[0]} {PAP_IO_NONE} {TRUE}
+define_attribute {p:led[0]} {PAP_IO_SLEW} {SLOW}
 
 define_attribute {p:led[1]} {PAP_IO_DIRECTION} {OUTPUT}
-define_attribute {p:led[1]} {PAP_IO_LOC} {TODO_LED1}
+define_attribute {p:led[1]} {PAP_IO_LOC} {C18}
 define_attribute {p:led[1]} {PAP_IO_VCCIO} {3.3}
 define_attribute {p:led[1]} {PAP_IO_STANDARD} {LVCMOS33}
 define_attribute {p:led[1]} {PAP_IO_DRIVE} {8}
+define_attribute {p:led[1]} {PAP_IO_NONE} {TRUE}
+define_attribute {p:led[1]} {PAP_IO_SLEW} {SLOW}
+
+define_attribute {p:led[2]} {PAP_IO_DIRECTION} {OUTPUT}
+define_attribute {p:led[2]} {PAP_IO_LOC} {C19}
+define_attribute {p:led[2]} {PAP_IO_VCCIO} {3.3}
+define_attribute {p:led[2]} {PAP_IO_STANDARD} {LVCMOS33}
+define_attribute {p:led[2]} {PAP_IO_DRIVE} {8}
+define_attribute {p:led[2]} {PAP_IO_NONE} {TRUE}
+define_attribute {p:led[2]} {PAP_IO_SLEW} {SLOW}
+
+define_attribute {p:led[3]} {PAP_IO_DIRECTION} {OUTPUT}
+define_attribute {p:led[3]} {PAP_IO_LOC} {E18}
+define_attribute {p:led[3]} {PAP_IO_VCCIO} {3.3}
+define_attribute {p:led[3]} {PAP_IO_STANDARD} {LVCMOS33}
+define_attribute {p:led[3]} {PAP_IO_DRIVE} {8}
+define_attribute {p:led[3]} {PAP_IO_NONE} {TRUE}
+define_attribute {p:led[3]} {PAP_IO_SLEW} {SLOW}
+
+define_attribute {p:led[4]} {PAP_IO_DIRECTION} {OUTPUT}
+define_attribute {p:led[4]} {PAP_IO_LOC} {A17}
+define_attribute {p:led[4]} {PAP_IO_VCCIO} {3.3}
+define_attribute {p:led[4]} {PAP_IO_STANDARD} {LVCMOS33}
+define_attribute {p:led[4]} {PAP_IO_DRIVE} {8}
+define_attribute {p:led[4]} {PAP_IO_NONE} {TRUE}
+define_attribute {p:led[4]} {PAP_IO_SLEW} {SLOW}
+
+define_attribute {p:led[5]} {PAP_IO_DIRECTION} {OUTPUT}
+define_attribute {p:led[5]} {PAP_IO_LOC} {A18}
+define_attribute {p:led[5]} {PAP_IO_VCCIO} {3.3}
+define_attribute {p:led[5]} {PAP_IO_STANDARD} {LVCMOS33}
+define_attribute {p:led[5]} {PAP_IO_DRIVE} {8}
+define_attribute {p:led[5]} {PAP_IO_NONE} {TRUE}
+define_attribute {p:led[5]} {PAP_IO_SLEW} {SLOW}
+
+define_attribute {p:led[6]} {PAP_IO_DIRECTION} {OUTPUT}
+define_attribute {p:led[6]} {PAP_IO_LOC} {C17}
+define_attribute {p:led[6]} {PAP_IO_VCCIO} {3.3}
+define_attribute {p:led[6]} {PAP_IO_STANDARD} {LVCMOS33}
+define_attribute {p:led[6]} {PAP_IO_DRIVE} {8}
+define_attribute {p:led[6]} {PAP_IO_NONE} {TRUE}
+define_attribute {p:led[6]} {PAP_IO_SLEW} {SLOW}
+
+define_attribute {p:led[7]} {PAP_IO_DIRECTION} {OUTPUT}
+define_attribute {p:led[7]} {PAP_IO_LOC} {B17}
+define_attribute {p:led[7]} {PAP_IO_VCCIO} {3.3}
+define_attribute {p:led[7]} {PAP_IO_STANDARD} {LVCMOS33}
+define_attribute {p:led[7]} {PAP_IO_DRIVE} {8}
+define_attribute {p:led[7]} {PAP_IO_NONE} {TRUE}
+define_attribute {p:led[7]} {PAP_IO_SLEW} {SLOW}

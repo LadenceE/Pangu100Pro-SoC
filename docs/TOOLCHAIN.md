@@ -249,13 +249,14 @@ ACTION=="add", ENV{DEVTYPE}=="usb_device", ENV{ID_VENDOR_ID}=="0403", ENV{ID_MOD
 | 项 | 获取方式 | 状态 |
 |---|---|---|
 | ~~PDS 2022.2-SP6.7.1~~ | ~~官网下载页~~ —— **已改为 Linux 版并在 WSL 内解包** | ✅ 已完成（§3） |
-| **PDS License** | [官网申请表单](https://www.pangomicro.com/resources/software/pds/#sq)（NODE-LOCKED，填 `eth0` 的 MAC），疑问 marketing@pangomicro.com | ⬜ **当前唯一硬阻断** |
-| **板卡资料包**（含**真实引脚约束**） | [逻辑矩阵社区「资料获取」](https://szlogicmatrix.com/forum-post/410.html)，需微信扫码登录 | ⬜ 占用 `constr/top.fdc` 的 `TODO_*` |
-| **JTAG 下载器** | 板卡**无板载下载器**，需自备 FTDI 方案下载器插 J12 | ⬜ 见 `docs/RESEARCH_BOARD_DOWNLOADER.md` |
+| **PDS License** | [官网申请表单](https://www.pangomicro.com/resources/software/pds/#sq)（NODE-LOCKED，填 `eth0` 的 MAC），疑问 marketing@pangomicro.com | 🔄 **已提交申请，等 3 个工作日** |
+| ~~板卡资料包 / 真实引脚约束~~ | 已从本地资料包取到官方 demo 的 `.fdc`，`constr/top.fdc` 已填真实引脚并交叉核对 | ✅ 已完成（见 §9） |
+| **JTAG 下载器** | 若走**远程实验平台**则**不需要**；只在自购实体板时才要。见 §9 | ⬜ 视路线而定 |
 | **CoreMark v1.0** | 赛题写 v1.0；EEMBC GitHub **只有 v1.01 tag** | ⚠️ 已引入 v1.01，见下 |
 | **riscv32-unknown-elf-gcc** | 竞赛指定口径；现用 riscv64 工具链 + `-march=rv32i_*` 等价产出 | ⚠️ 口径待对齐 |
 
 > 引脚约束文件缺失是**最常见的卡点**：没有它综合能过但布局布线报错，出不了码流。
+> 本项目已解决，来源见 §9。
 >
 > **CoreMark 版本差异**：`https://github.com/eembc/coremark` 公开 tag 只有 `v1.01`，
 > 而赛题指南第 9 页明确写「CoreMark **v1.0**」。两者算法一致，v1.01 修了若干移植层缺陷。
@@ -361,3 +362,84 @@ ACTION=="add", ENV{DEVTYPE}=="usb_device", ENV{ID_VENDOR_ID}=="0403", ENV{ID_MOD
 > 建议：**阶段 1–6 先在仿真里全部做完**，同时尽早在社区申请远程硬件或购买板卡，
 > 把「出码流 + ILA 抓 CoreMark 波形 + 主频测试」这条链路留出充足时间。
 > 这条链路是赛题评分项，且依赖 PDS License 与实体板卡，是最容易在末期卡住的地方。
+
+---
+
+## 9. 官方配套资料包（已到手）
+
+位置（百度网盘下载器）：
+
+```
+D:\BaiduPCS-Rust-v2.0.1-windows-x86_64\downloads\
+    2026FPGA创新设计竞赛紫光同创杯资料包\
+        盘古100Pro+开发板（MES2L676-100HP）配套资料\
+```
+
+总体积 **51 GB**（整个包），其中盘古100Pro+ 部分 5.1 GB。下载**完整**
+（无 `.downloading` / `.baiduyun` 等未完成标记）。
+
+### 9.1 目录与用途
+
+| 目录 | 内容 | 对本项目的价值 |
+|---|---|---|
+| `1_Demo_document/` | 官方教程 PDF ×9（硬件/通用/图像/教材配套 + 工具使用篇） | 引脚表、约束语法 |
+| `2_Demo/` | 基础与进阶例程（`.rar`，2_2～2_13 / 3_1～3_11 / 4_1～4_15） | **`.fdc` 引脚约束来源** |
+| `3_Hardware/` | 底板原理图 `.sch` / `.pcb`、点位图 PDF | 查任意网络连接 |
+| `4_IC_datasheet/` | 板上芯片数据手册 | — |
+| `5_Software/` | **`PDS_2022.2-SP6.4-win64.zip`**、**`小眼睛FPGA--license申请模板.xlsx`**、串口/网络调试助手 | ⭐ License 申请模板 |
+| `6_doc/` | VESA 时序等 | — |
+| `7_FMC扩展子卡及Demo/` | FMC 子卡资料（含 36 个 `.fdc`） | 扩展卡引脚 |
+| `8_软核/` | `Embedded.zip`（2.12 GB） | ⭐ 官方软核资料 |
+| `9_远程升级/` | 双启动 / MultiBoot 远程升级 | 对应官方例程第 38 条 |
+
+> **`5_Software/PDS/PDS_2022.2-SP6.4-win64.zip`** 就是厂商实测的 PDS 版本，
+> 与官方 demo 的 `.pds` 里 `(_flow fab_demo "2022.2-SP6.4")` 一致。
+> Windows 侧要用 PDS 时直接装这个，不必从官网下。
+
+### 9.2 ⚠️ 下载缺口（需补）
+
+| 项 | 状态 |
+|---|---|
+| `2_Demo/2_1_*` | 不存在 —— **正常**。`实验指导手册对应demo.txt` 写明教程2 对应 `demo2_2～2_13` |
+| `2_Demo/4_8_*` | **缺失**。同上文件写明教程4 对应 `demo4_1～4_15`，但实际只有 14 个（4_1～4_7、4_9～4_15） |
+| 其余 | 编号连续，目录齐全（顶层 9 个目录全在） |
+
+→ **建议重新下一遍 `4_8`**，确认原始分享里是否本来就没有。
+
+### 9.3 取到的真实引脚（已写入 `constr/top.fdc`）
+
+来源：解包 `2_Demo` 里的 `2_8_uart_test.rar` / `4_1_led_test.rar` / `2_7_key_led_test.rar`，
+取其中官方 `.fdc`。**逐项交叉核对，与官方完全一致。**
+
+| 信号 | 引脚 | 信号 | 引脚 |
+|---|---|---|---|
+| `clk` | **D18** | `uart_tx` | **C24** |
+| `rst_n`（官方叫 `rstn`） | **C22** | `uart_rx` | **B24** |
+| `led[0]` | A20 | `led[4]` | A17 |
+| `led[1]` | C18 | `led[5]` | A18 |
+| `led[2]` | C19 | `led[6]` | C17 |
+| `led[3]` | E18 | `led[7]` | B17 |
+| `key[0]`（备用） | C23 | | |
+
+副本存在 `.tools/board/`（gitignored）：三个官方 `.fdc` + 完整 UART demo 源码。
+
+### 9.4 板子时钟 = **27 MHz**（三个独立证据吻合）
+
+| 证据 | 推算 |
+|---|---|
+| LED demo `4_1_led_test` | `CNT_MAX = 26'd13_500_000`，2×13.5M = 27M 周期 = 1 Hz 闪烁 → 27 MHz |
+| UART demo `2_8_uart_test` | `BPS_NUM = 16'd234`，27,000,000 ÷ 115200 = 234.4 → 27 MHz |
+| PLL demo `2_5_pll_test` | IP 配置里 `localparam real CLKIN_FREQ = 27.0` → 27 MHz |
+
+⚠️ **官方 demo 全都没有写 `create_clock`** —— PDS 会自动补一条
+`-period 1000`（1 MHz）并报 `SDC-2025` 警告。竞赛要冲主频，这一条必须自己写。
+本项目的 `constr/top.fdc` 已按 27 MHz（`-period 37.037`）约束。
+
+### 9.5 Windows 侧解包工具
+
+WSL 里**没有** `unrar` / `7z` / `bsdtar`，但 Windows 侧装过 **7-Zip**，可走 interop：
+
+```bash
+# 注意：7z.exe 要用 Windows 路径，WSL 路径会报"拒绝访问"
+/mnt/d/7-Zip/7z.exe x -y -o"$(wslpath -w /目标目录)" "$(wslpath -w /源文件.rar)"
+```
