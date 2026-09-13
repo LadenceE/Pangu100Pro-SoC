@@ -1,0 +1,24 @@
+############ 阶段4 验收（M-mode 异常/中断）2026-09-13 16:00
+
+--- 五级流水线 ---
+  ui   PASS    : 42
+  ui   FAIL    : 0
+  mi   PASS    : 16
+  mi   FAIL    : 0
+--- 单周期基线 ---
+  ui   PASS    : 42
+  ui   FAIL    : 0
+  mi   PASS    : 16
+  mi   FAIL    : 0
+
+--- 自研中断测试 ---
+  反面（不给中断源，应失败）: RESULT irq.hex : FAIL  tohost=11 (0x0000000b)  (21028 周期)
+  正面（给中断源）        :   irq (中断/向量/mret)     RESULT irq.hex : PASS  (180 周期)
+
+--- 中断触发日志 ---
+  [IRQ] cyc=101 epc=80002040 cause=7 target=800020ec (IF=80002048 EX=80002040 ID=80002044)
+  [IRQ] cyc=143 epc=80002084 cause=7 target=8000218c (IF=8000208c EX=80002084 ID=80002088)
+
+--- lint / fmt ---
+  lint PASS
+  格式检查 PASS
