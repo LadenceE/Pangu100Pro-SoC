@@ -83,3 +83,4 @@ test/riscv-tests-logs/
 
 # ===== 例外（保留需要入库的报告）=====
 !docs/**/*.md
+.wip-stage5/
