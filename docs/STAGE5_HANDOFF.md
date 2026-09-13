@@ -344,3 +344,85 @@ rdata **就是** addr 这条指令"，没有任何歧义。
 - `+CACHE=<n>` plusarg：强制 `cache_ctrl` 的使能位（bit0=I$, bit1=D$），
   用来分别验证两条路径。**正式做法应由软件 `csrw 0x7C0`**。
 - `CACHEMETRICS` 行：打印 i_hit/i_miss/d_hit/d_miss/d_wb/d_dirty。
+
+---
+
+## 8. 【第三次尝试】参考《2030处理器设计》后的结论
+
+用户提供了 <https://skylerroy.github.io/2030ProcessorDesign/>（王丰羽著，
+CC BY-NC-SA 4.0）。书里**第二篇 ch08「多端口Cache与超标量取指」**有一节
+专门讲取指缓冲区，正是本项目卡住的最后一环。原文要点（已抄录到
+`.research/book/ch08.md`）：
+
+> **取指缓冲区**（Fetch Buffer）是取指阶段和译码阶段之间的一个 **FIFO
+> 缓冲队列**，用于解耦取指和译码的速率差异……I-Cache 缺失期间，译码阶段
+> 从缓冲区中消耗已经取到的字节。
+>
+> **深度**：典型深度为 **4~8 项**……
+> - 更深的缓冲区可以在 I-Cache 缺失（通常 8~14 周期延迟）期间为译码阶段
+>   持续供给指令；
+> - 更浅的缓冲区在分支预测错误时恢复更快（要丢弃的指令更少）。
+>
+> **控制信息**：缓冲区中每一项除了指令字节外，还需要附加**该取指块对应的
+> PC 值**。
+
+**这直接解释了我之前两次失败的原因**：
+
+1. 我试过"1 项缓冲 + 满则冻结 PC" —— 按书的说法这叫**深度不够**，
+   实测每两拍才前进一次（519 → 586 拍，吞吐减半）；
+2. 我试过"1 项缓冲但不冻结 PC" —— 取到的指令会被下一拍覆盖，**直接丢指令**。
+
+### 8.1 本轮已按书的规格实现（在补丁里）
+
+`rv32i_pipeline.sv` 里加了 **2 项取指 FIFO**，每项存 `(pc, inst, err)`
+三元组（正是书里说的"每一项要附加 PC 值"），并：
+
+- `ifq_push = imem_ready & ~ifq_full` —— 取到且有空位就入队；
+- `ifq_pop = ~stall & ~flush_ifid & (ifq_cnt != 0)` —— ID 不吃就不弹；
+- `if_stall = ifq_full` —— 满则冻结 PC；
+- **重定向时清空 FIFO**（`flush_ifid_any = mem_redirect | ex_redirect_any |
+  int_take`），把按错误路径预取的指令丢掉。
+
+### 8.2 ✅ 这一版**修好了 PC 与指令的配对问题**
+
+这是三次尝试里第一次让 ID 级 PC 与指令**完全对齐**：
+
+```
+  [F 2] pc=80000008 irdy=1 push=1 pop=1 cnt=1 | idv=1 idpc=80000000 idi=30401073   ← csrw mie,zero
+  [F 3] pc=8000000c irdy=1 push=1 pop=1 cnt=1 | idv=1 idpc=80000004 idi=00010117   ← auipc sp,0x10
+  [F 4] pc=80000010 irdy=1 push=1 pop=1 cnt=1 | idv=1 idpc=80000008 idi=ff810113   ← addi sp,sp,-8
+  [F 5] pc=80000014 irdy=1 push=1 pop=1 cnt=1 | idv=1 idpc=8000000c idi=7f5010ef   ← jal main ✅
+  [F 7] pc=80002000 ...                       | idv=1 idpc=80002000 idi=00000593   ← main 第一条 ✅
+```
+
+`jal` 目标这次**正确落在 0x80002000**（之前是 0x80001ffc）。
+`pc` 与 `idi` 一一对应，说明"取指缓冲 + 附加 PC"这个方案是对的。
+
+### 8.3 ⚠️ 仍然存在的两个问题
+
+1. **关 Cache 时从 519 拍变成 586 拍**。FIFO 逐拍 push/pop 时
+   `ifq_cnt` 稳定在 1，但重定向那一刻 `flush_ifid_any` 与 `id_valid_q`
+   的交互仍多出 1 拍气泡。按书里"深度 4~8 项"的建议，**把深度加到 4**
+   很可能就消掉了（深度 2 太浅，吸收不了取指/译码的相位差）。
+   这是下一步最该试的一步。
+2. **开 Cache 仍然 TIMEOUT / FAIL**。注意 `+CACHE=1` 的日志里
+   `irdy` 一直是 1（不再有缺失停顿），说明 I$ 的组合命中路径是通的，
+   但程序还是跑不到 tohost —— 我怀疑是**D$ 侧**（`CACHE=2` 单独 FAIL、
+   `tohost=0`）以及 Cache 使能流程本身，需要在 FIFO 深度调好之后再查。
+
+### 8.4 下一步建议（按优先级）
+
+1. **把取指 FIFO 深度加到 4**（书的推荐值），先让关 Cache 回到 519 拍；
+2. 再单独验 I$：用 4 条 addi 的极简程序 + `+CACHE=1`，确认连续命中；
+3. D$ 从头验（此前从未跑通过），注意 `wb`/写回路径；
+4. 最后做"开/关 Cache 结果一致"的全量比对（阶段 5 的验收判据）。
+
+### 8.5 书的其它可用内容
+
+- **ch05**：Cache 基本原理、3C 模型、AMAT —— 写阶段 5 报告可用；
+- **ch06**：提高 Cache 性能的方法（VIPT、相联度、行大小）；
+- **ch08** 还有：跨行取指（对齐取指 / 双 bank / 行缓冲器）、
+  非阻塞 Cache 与 MSHR、关键字优先、写缓冲与合并写、write-allocate
+  对比 —— 答辩与性能报告都能直接引；
+- 参考书目与全文 markdown 在 <https://github.com/Skylerroy/2030ProcessorDesign>，
+  本项目已把 ch08 存到 `.research/book/ch08.md`（gitignored）。
