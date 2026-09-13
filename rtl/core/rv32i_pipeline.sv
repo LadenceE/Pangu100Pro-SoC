@@ -439,13 +439,21 @@ module rv32i_pipeline (
                         & ((ex_rd_q == id_rs1) | (ex_rd_q == id_rs2));
   assign stall = load_use_stall;
 
-  logic mem_redirect, ex_any_redirect;
-  assign mem_redirect    = mem_trap;
-  assign ex_any_redirect = ex_do_redirect | ex_trap;
+  logic mem_redirect;
+  assign mem_redirect = mem_trap;
+
+  /* 凡是让 PC 偏离 PC+4 的情形都必须冲刷年轻指令。
+     ⚠️ 这里曾经漏了 mret：mret 改了 PC 却没冲刷，导致它后面的
+     **错误路径指令继续流进 EX**，若那条恰好是非法指令就会触发伪异常。
+     riscv-tests 的 ma_fetch 正是故意在 mret 之后紧跟一条 unimp 来抓这个 ——
+     它检查的是 mret 之后【不应】发生任何异常。 */
+  logic ex_mret_redirect, ex_redirect_any;
+  assign ex_mret_redirect = ex_valid_q & ex_is_mret_q & ~mem_trap;
+  assign ex_redirect_any  = ex_do_redirect | ex_trap | ex_mret_redirect;
 
   logic flush_ifid, flush_idex, flush_exmem;
-  assign flush_ifid = mem_redirect | ex_any_redirect;
-  assign flush_idex = mem_redirect | ex_any_redirect | stall;
+  assign flush_ifid = mem_redirect | ex_redirect_any;
+  assign flush_idex = mem_redirect | ex_redirect_any | stall;
   assign flush_exmem = mem_redirect | ex_trap;
 
   assign dbg_trap = csr_trap_en;

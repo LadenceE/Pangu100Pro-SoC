@@ -46,6 +46,8 @@ sw/coremark/docs/
 .research-cache/
 .pds-research/
 pds-linux-programmer-research/
+# 子代理 clone 的开源参考核（体积大，不入库）
+.research/
 
 # ===== 软件编译产物 =====
 build/

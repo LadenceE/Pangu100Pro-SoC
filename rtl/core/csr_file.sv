@@ -66,6 +66,19 @@ module csr_file (
   logic [63:0] mcycle_q;
   logic [63:0] minstret_q;
 
+  /* PMP：只实现 CSR 与 WARL 语义，**不做地址匹配（enforcement）**。
+     参数量 G=0 即 4 字节粒度，所以 pmpaddr 全 32 位可写可读。
+     对 M 模式来说未加锁（L=0）的 PMP 项本就不参与检查，而本核只有 M 模式，
+     因此"不实现 enforcement"的实际影响极小 —— 但这是**已知简化**，
+     不假装实现了，见 docs/PLAN.md。
+     riscv-tests 的 rv32mi-p-pmpaddr 只考 CSR 边界行为（G-1 位），
+     在规定 G=0 时它自己就会 pass。 */
+  logic [31:0] pmpcfg_q        [ 4];
+  logic [31:0] pmpaddr_q       [16];
+
+  /* mcountinhibit：只实现 CY(bit0) 与 IR(bit2) */
+  logic [31:0] mcountinhibit_q;
+
   /* mstatus 读值：
      bit3=MIE, bit7=MPIE, bit12:11=MPP(恒 11)，其余 0 */
   logic [31:0] mstatus_rd;
@@ -81,26 +94,44 @@ module csr_file (
   always_comb begin
     rvalid = 1'b1;
     case (raddr)
-      `CSR_MSTATUS:   rdata = mstatus_rd;
-      `CSR_MISA:      rdata = `MISA_VALUE;
-      `CSR_MIE:       rdata = mie_q;
-      `CSR_MTVEC:     rdata = mtvec_q;
-      `CSR_MSCRATCH:  rdata = mscratch_q;
-      `CSR_MEPC:      rdata = mepc_q;
-      `CSR_MCAUSE:    rdata = mcause_q;
-      `CSR_MTVAL:     rdata = mtval_q;
-      `CSR_MIP:       rdata = mip_q;
-      `CSR_MCYCLE:    rdata = mcycle_q[31:0];
-      `CSR_MINSTRET:  rdata = minstret_q[31:0];
-      `CSR_MCYCLEH:   rdata = mcycle_q[63:32];
-      `CSR_MINSTRETH: rdata = minstret_q[63:32];
-      `CSR_MVENDORID: rdata = 32'h0;
-      `CSR_MARCHID:   rdata = 32'h0;
-      `CSR_MIMPID:    rdata = 32'h0;
-      `CSR_MHARTID:   rdata = 32'h0;
+      `CSR_MSTATUS:       rdata = mstatus_rd;
+      `CSR_MISA:          rdata = `MISA_VALUE;
+      `CSR_MIE:           rdata = mie_q;
+      `CSR_MTVEC:         rdata = mtvec_q;
+      `CSR_MSCRATCH:      rdata = mscratch_q;
+      `CSR_MEPC:          rdata = mepc_q;
+      `CSR_MCAUSE:        rdata = mcause_q;
+      `CSR_MTVAL:         rdata = mtval_q;
+      `CSR_MIP:           rdata = mip_q;
+      `CSR_MCYCLE:        rdata = mcycle_q[31:0];
+      `CSR_MINSTRET:      rdata = minstret_q[31:0];
+      `CSR_MCYCLEH:       rdata = mcycle_q[63:32];
+      `CSR_MINSTRETH:     rdata = minstret_q[63:32];
+      /* Zicntr 非特权计数器：mcycle/minstret 的只读镜像 */
+      `CSR_CYCLE:         rdata = mcycle_q[31:0];
+      `CSR_INSTRET:       rdata = minstret_q[31:0];
+      `CSR_CYCLEH:        rdata = mcycle_q[63:32];
+      `CSR_INSTRETH:      rdata = minstret_q[63:32];
+      `CSR_MCOUNTINHIBIT: rdata = mcountinhibit_q;
+      `CSR_MVENDORID:     rdata = 32'h0;
+      `CSR_MARCHID:       rdata = 32'h0;
+      `CSR_MIMPID:        rdata = 32'h0;
+      `CSR_MHARTID:       rdata = 32'h0;
       default: begin
-        rdata  = 32'h0;
-        rvalid = 1'b0;
+        if ((raddr >= `CSR_PMPCFG0) && (raddr <= `CSR_PMPCFG3)) begin
+          rdata = pmpcfg_q[raddr[1:0]];
+        end else if ((raddr >= `CSR_PMPADDR0) && (raddr <= `CSR_PMPADDR15)) begin
+          rdata = pmpaddr_q[raddr[3:0]];
+        end else if ((raddr >= `CSR_TSELECT) && (raddr <= `CSR_TCONTROL)) begin
+          /* Sdtrig：硬连线为"无触发器"。tselect 恒 0 表示只有 1 个触发器且
+             type=0（不存在）；tdata1/2/3 读出 0 也是 type=0。写入不保留，
+             这是合法的 WARL 行为。riscv-tests 的 rv32mi-p-breakpoint
+             会据此自动跳过各断点阶段。 */
+          rdata = 32'h0;
+        end else begin
+          rdata  = 32'h0;
+          rvalid = 1'b0;
+        end
       end
     endcase
   end
@@ -112,21 +143,42 @@ module csr_file (
   /* ---------------- 时序更新 ---------------- */
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      mstatus_mie_q  <= 1'b0;
-      mstatus_mpie_q <= 1'b0;
-      mtvec_q        <= 32'h0;
-      mepc_q         <= 32'h0;
-      mcause_q       <= 32'h0;
-      mtval_q        <= 32'h0;
-      mscratch_q     <= 32'h0;
-      mie_q          <= 32'h0;
-      mip_q          <= 32'h0;
-      mcycle_q       <= 64'h0;
-      minstret_q     <= 64'h0;
+      mstatus_mie_q   <= 1'b0;
+      mstatus_mpie_q  <= 1'b0;
+      mtvec_q         <= 32'h0;
+      mepc_q          <= 32'h0;
+      mcause_q        <= 32'h0;
+      mtval_q         <= 32'h0;
+      mscratch_q      <= 32'h0;
+      mie_q           <= 32'h0;
+      mip_q           <= 32'h0;
+      mcycle_q        <= 64'h0;
+      minstret_q      <= 64'h0;
+      mcountinhibit_q <= 32'h0;
+      for (int unsigned i = 0; i < 4; i++) pmpcfg_q[i] <= 32'h0;
+      for (int unsigned i = 0; i < 16; i++) pmpaddr_q[i] <= 32'h0;
     end else begin
-      /* 计数器 */
-      mcycle_q <= mcycle_q + 64'd1;
-      if (retire) minstret_q <= minstret_q + 64'd1;
+      /* ---- 计数器 ----
+         写入与自增必须统一成**单一 64 位赋值**，不能"全宽自增 + 半宽写入"混用：
+         那样写 minstreth 时高 32 位被替换、低 32 位却仍在自增，拼出来的值
+         是错位的（instret_overflow 的 test 3 正是抓这个）。
+         语义上：任何对 minstret/minstreth 的写都抑制本拍自增 ——
+         规范要求"写入的值就是下一条指令读到的值"，所以写 instreth 也抑制自增。 */
+      if (wr_en && (wr_addr == `CSR_MINSTRET)) begin
+        minstret_q <= {minstret_q[63:32], wr_data};
+      end else if (wr_en && (wr_addr == `CSR_MINSTRETH)) begin
+        minstret_q <= {wr_data, minstret_q[31:0]};
+      end else if (retire && !mcountinhibit_q[2]) begin
+        minstret_q <= minstret_q + 64'd1;
+      end
+
+      if (wr_en && (wr_addr == `CSR_MCYCLE)) begin
+        mcycle_q <= {mcycle_q[63:32], wr_data};
+      end else if (wr_en && (wr_addr == `CSR_MCYCLEH)) begin
+        mcycle_q <= {wr_data, mcycle_q[31:0]};
+      end else if (!mcountinhibit_q[0]) begin
+        mcycle_q <= mcycle_q + 64'd1;
+      end
 
       /* 陷入优先于 CSR 写；两者不会同周期发生（core 保证） */
       if (trap_en) begin
@@ -144,15 +196,23 @@ module csr_file (
             mstatus_mie_q  <= wr_data[`MSTATUS_MIE];
             mstatus_mpie_q <= wr_data[`MSTATUS_MPIE];
           end
-          `CSR_MIE:      mie_q <= wr_data;
-          `CSR_MTVEC:    mtvec_q <= mtvec_wr;
-          `CSR_MSCRATCH: mscratch_q <= wr_data;
+          `CSR_MIE:           mie_q <= wr_data;
+          `CSR_MTVEC:         mtvec_q <= mtvec_wr;
+          `CSR_MSCRATCH:      mscratch_q <= wr_data;
           /* mepc 低 2 位强制 0（IALIGN=32） */
-          `CSR_MEPC:     mepc_q <= {wr_data[31:2], 2'b00};
-          `CSR_MCAUSE:   mcause_q <= wr_data;
-          `CSR_MTVAL:    mtval_q <= wr_data;
-          `CSR_MIP:      mip_q <= wr_data;
-          default:       ;  /* 只读 CSR 的写入已在 core 侧拦下 */
+          `CSR_MEPC:          mepc_q <= {wr_data[31:2], 2'b00};
+          `CSR_MCAUSE:        mcause_q <= wr_data;
+          `CSR_MCOUNTINHIBIT: mcountinhibit_q <= wr_data & 32'h0000_0005;
+          `CSR_MTVAL:         mtval_q <= wr_data;
+          `CSR_MIP:           mip_q <= wr_data;
+          default: begin
+            if ((wr_addr >= `CSR_PMPCFG0) && (wr_addr <= `CSR_PMPCFG3)) begin
+              pmpcfg_q[wr_addr[1:0]] <= wr_data;
+            end else if ((wr_addr >= `CSR_PMPADDR0) && (wr_addr <= `CSR_PMPADDR15)) begin
+              pmpaddr_q[wr_addr[3:0]] <= wr_data;
+            end
+            /* tselect/tdata* 写入直接丢弃（硬连线为无触发器） */
+          end
         endcase
       end
     end

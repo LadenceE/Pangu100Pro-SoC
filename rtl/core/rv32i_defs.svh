@@ -97,6 +97,32 @@
 `define CSR_MINSTRET   12'hB02
 `define CSR_MCYCLEH    12'hB80
 `define CSR_MINSTRETH  12'hB82
+`define CSR_MCOUNTINHIBIT 12'h320
+
+/* PMP（只实现 CSR 与 WARL 语义，见 csr_file.sv 顶部的说明） */
+`define CSR_PMPCFG0    12'h3A0
+`define CSR_PMPCFG3    12'h3A3
+`define CSR_PMPADDR0   12'h3B0
+`define CSR_PMPADDR15  12'h3BF
+
+/* Sdtrig 调试触发器：硬连线为"无触发器"，见 csr_file.sv */
+`define CSR_TSELECT    12'h7A0
+`define CSR_TDATA1     12'h7A1
+`define CSR_TDATA3     12'h7A3
+`define CSR_TINFO      12'h7A4
+`define CSR_TCONTROL   12'h7A5
+
+/* Zicntr 非特权计数器（只读，镜像 mcycle/minstret） */
+`define CSR_CYCLE      12'hC00
+`define CSR_INSTRET    12'hC02
+`define CSR_CYCLEH     12'hC80
+`define CSR_INSTRETH   12'hC82
+
+/* 中断原因码（mcause 低位置，配合最高位 1 使用） */
+`define IRQ_M_SOFT     5'd3    /* MSIP：机器软件中断 */
+`define IRQ_M_TIMER    5'd7    /* MTIP：机器定时器中断 */
+`define IRQ_M_EXT      5'd11   /* MEIP：机器外部中断 */
+
 `define CSR_MVENDORID  12'hF11
 `define CSR_MARCHID    12'hF12
 `define CSR_MIMPID     12'hF13
