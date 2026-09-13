@@ -236,3 +236,111 @@ line_mem + mem_model 全部显式连接，**取指 8 拍全部正确**
 
 **注意**：`PLAN.md` 阶段 5 的判据是"Cache 开启/关闭下 riscv-tests 结果
 一致"，**不是**"带上 Cache 跑得更快" —— 先把一致性做出来，性能是阶段 7。
+
+---
+
+## 7. 【第二次尝试补充】已经定位并修好的问题（都不在 HEAD 里，在补丁里）
+
+这次通过**联网搜索 + 逐层探针**把上次卡住的端口问题彻底解开了，
+并且又修掉了 5 个真 bug。全部在 `.wip-stage5/stage5-wip.patch` 里。
+
+### 7.1 上次卡住的"端口恒 X"——根因是 LRM 12.3.8 的端口方向规则
+
+网上查到 Icarus 开发者邮件列表的权威解释
+（<https://sourceforge.net/p/iverilog/mailman/message/31133771/>）：
+Verilog LRM §12.3.8 规定「**声明为 input 但被当作 output 用的端口，
+可以被强制转成 inout**」。iverilog 就是这么做的，而且**这个"使用"是
+模块级的**。我们的 `rv32i_core` 里：
+
+```systemverilog
+inout  wire [31:0] imem_rdata,   // 现在是 inout wire
+```
+```systemverilog
+module rv32i_core (... input logic [31:0] imem_rdata ...);
+  // g_pipe 分支：pipeline 的输出要驱动它
+  // g_single 分支：轮到它驱动别人（读它）
+```
+
+只要**任何一个**分支或任何一句代码"读"了这个 input 去驱动别的信号
+（`assign i_byp_rdata = imem_rdata;`），**整个端口在 PIPELINED=1 时也
+不再传播 pipeline 的输出**，TB 侧恒读 X。
+
+**修法**（已在补丁里）：
+- 这 5 个端口（imem_rdata / imem_error / dmem_rdata / dmem_error /
+  dmem_ready）显式声明成 **`inout wire`**（这正是 iverilog 想强制转成的
+  类型，写出来语义才自洽）；
+- `imem_ready` 反过来：**由核输出**（pipeline 里 `assign imem_ready =
+  cache_imem_ready;`），不要做成 input —— 做成 input 时也需要在内部驱动
+  它，同样会触发这条规则、恒为 X/`z`。
+
+### 7.2 refill 握手：`rdy` 不能再与 grant 相与
+
+`line_mem` 是"脉冲发起、自己跑完整个突发"的语义，而 grant 只在发起那一拍
+有效。原来写 `refill_rdy = line_rd_rdy & i_refill_grant`，导致突发随后的
+4 拍数据全被丢掉，I$ 永远停在 S_FILL。**改成直接 `line_rd_rdy`**。
+
+### 7.3 I$ 必须能"填充期间服务同行命中"
+
+填充期间到来的新取指请求如果落在**正在填的那一行**，必须能直接服务，
+否则那次请求被丢掉。补丁里用注册后的 `idx_q/tag_q` 与当前 `addr` 比较
+（`fill_same_line_hit`）来判定。
+
+### 7.4 `imem_ready` 的停顿必须冻结 PC
+
+**这是最隐蔽的一个**：之前 `imem_ready` 根本没参与 PC 控制。Cache 缺失时
+ready=0 却不冻结 PC，于是**每一拍都换一个地址给 Cache、每一拍都 miss**，
+Cache 永远填不完，PC 一路走到非法地址然后卡死。
+补丁里加了 `if_stall = ~imem_ready`，同时冻结 PC 与 IF/ID
+（见 `rv32i_pipeline.sv` 的 PC 控制那一支和 IF/ID 更新条件）。
+
+### 7.5 ID 级 PC 与指令错位一条 —— `rdata` 的输出时机
+
+修完 7.4 之后出现的新症状：ID 级的 `id_pc_q` 与 `id_inst_q` **错位一条**
+（`pc=80000008` 配 `7f5010ef`），`jal` 目标少算 4 字节 → PC 跳到
+`0x80001ffc` 然后跑飞。
+
+根因：**`ready` 与 `rdata` 描述的不是同一个 `addr`**。
+- 若命中当拍组合给出 `rdata`、而 `ready` 是注册的（或反过来），
+  PC 会在数据变化的**同一个时钟沿**前进；
+- 任何"填充期间提前返回"（`fill_is_target`）也会让 `rdata` 属于
+  另一个 PC。
+
+**当前补丁里的做法**：命中路径改回**当拍组合**给出（`state == S_IDLE &&
+lookup && any_hit_c` → `ready=1, rdata=hit_word_c`），miss 时收满一整行
+写进阵列后回 IDLE，下一拍的组合比较再命中。语义变成"ready=1 的那一拍，
+rdata **就是** addr 这条指令"，没有任何歧义。
+
+### 7.6 ⚠️ 仍未解决：开了 Cache 还是跑不通
+
+补丁应用后的实测状态（`hello.hex`）：
+
+| 模式 | 结果 |
+|---|---|
+| Cache 全关（CACHE=0） | **PASS 519 周期**（与基线逐周期一致 ✅） |
+| 只开 I$（CACHE=1） | TIMEOUT，PC 停在 `0x80000004` |
+| 只开 D$（CACHE=2） | FAIL `tohost=0`（520 周期） |
+| 全开（CACHE=3） | TIMEOUT |
+
+也就是说：**关 Cache 的路径已经完全正确（这是重要进展）**，
+开 Cache 还差最后一段。下一步建议：
+
+1. 用 `+CACHE=1` 跑一个**只有 4 条 addi 的极简程序**（`sw/cctiny` 那种），
+   先把"I$ 连续命中"跑通，再看带跳转的；
+2. 检查 `if_stall` 与 `id_valid_q` 的交互：I$ 命中是组合的，理论上
+   `imem_ready` 应恒为 1，若为 0 说明 `hit_ready` 的组合条件没成立；
+3. 注意 D$ 侧完全没动过（`wc`/`wb` 路径一次都没验证过），
+   `CACHE=2` 的 FAIL 说明 D$ 也有独立问题。
+
+### 7.7 另一个待处理的回归点
+
+上次为消除"PC/指令错位"试过在 IF 与 IF/ID 之间插一级**取指缓冲**
+（有专利与 Ibex IFU 佐证这是标准做法，见
+<https://patents.google.com/patent/CN115374923A/en> ），
+但实测它让 **Cache 关闭时从 519 拍变成 586 拍**（每拍空一拍的吞吐损失），
+所以本轮已回退。若最终选择用缓冲，必须解决"同拍重填"以避免吞吐损失。
+
+### 7.8 调试基础设施（补丁里有，建议保留）
+
+- `+CACHE=<n>` plusarg：强制 `cache_ctrl` 的使能位（bit0=I$, bit1=D$），
+  用来分别验证两条路径。**正式做法应由软件 `csrw 0x7C0`**。
+- `CACHEMETRICS` 行：打印 i_hit/i_miss/d_hit/d_miss/d_wb/d_dirty。
