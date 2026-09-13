@@ -53,7 +53,7 @@ CFLAGS  := -march=$(ARCH) -mabi=$(ABI) -mcmodel=medany \
 LDFLAGS := -T $(PROJ)/sw/common/link.ld -Wl,--no-warn-rwx-segments
 LDLIBS  :=
 
-.PHONY: help toolcheck sw coremark sim sim-verbose lint fmt fmt-check riscv-tests riscv-test riscv-test-mi sizes \
+.PHONY: help toolcheck sw coremark sim sim-verbose lint fmt fmt-check riscv-tests riscv-test riscv-test-pipe riscv-test-single riscv-test-mi sizes \
         pds-env pds-license pds-project synth devmap pnr timing bit check check-full clean distclean
 .DEFAULT_GOAL := help
 
@@ -81,8 +81,10 @@ help:
 	@echo ""
 	@echo "  验证"
 	@echo "    riscv-tests   编译官方 riscv-tests 并转 hex"
-	@echo "    riscv-test    跑 rv32ui-p-*（阶段1验收：42 个应全 PASS）"
-	@echo "    riscv-test-mi 跑 rv32mi-p-*（阶段4判据）"
+	@echo "    riscv-test        跑 rv32ui-p-*（流水线 + 单周期，各 42 个）"
+	@echo "    riscv-test-pipe   只跑五级流水线"
+	@echo "    riscv-test-single 只跑单周期基线"
+	@echo "    riscv-test-mi     跑 rv32mi-p-*（阶段4判据）"
 	@echo ""
 	@echo "  代码质量"
 	@echo "    lint          对 rtl/ 跑 verible 语法检查"
@@ -287,6 +289,18 @@ sim-verbose: $(SW_BUILD)/hello.hex $(SIM_TBS)
 	  $(VVP) $$tb +HEX=$(SW_BUILD)/hello.hex +VCD=build/sim/$$(basename $$tb .vvp).vcd; \
 	done
 
+# rv32i 核的 TB 有两个实现，用 -P 覆盖 TB 的 IMPL 参数分别编译。
+# 显式规则优先于下面的通配规则。
+SINGLE_VVP := $(SIM_BUILD)/tb_rv32i_core_single.vvp
+
+$(SIM_BUILD)/tb_rv32i_core.vvp: sim/tb/tb_rv32i_core.sv $(SIM_COMMON) | $(SIM_BUILD)
+	@echo "  IVERILOG $@  (五级流水线)"
+	@$(IVERILOG) -g2012 -Wall -Wno-timescale -Ptb_rv32i_core.IMPL=1 -I rtl/core -o $@ $< $(SIM_COMMON)
+
+$(SINGLE_VVP): sim/tb/tb_rv32i_core.sv $(SIM_COMMON) | $(SIM_BUILD)
+	@echo "  IVERILOG $@  (单周期基线)"
+	@$(IVERILOG) -g2012 -Wall -Wno-timescale -Ptb_rv32i_core.IMPL=0 -I rtl/core -o $@ $< $(SIM_COMMON)
+
 $(SIM_BUILD)/%.vvp: sim/tb/%.sv $(SIM_COMMON) | $(SIM_BUILD)
 	@echo "  IVERILOG $@"
 	@$(IVERILOG) -g2012 -Wall -Wno-timescale -I rtl/core -o $@ $< $(SIM_COMMON)
@@ -296,16 +310,25 @@ $(SIM_BUILD):
 
 # ============================================================
 # 官方 riscv-tests
+#
+# 两个实现各跑一遍：流水线是主实现，单周期是阶段 1 已验收的黄金参考。
 # ============================================================
-# ============================================================
-# 官方 riscv-tests（阶段 1 验收判据）
-# ============================================================
-riscv-test: $(SIM_BUILD)/tb_rv32i_core.vvp
-	@bash scripts/run_riscv_tests.sh rv32ui
+riscv-test: $(SIM_BUILD)/tb_rv32i_core.vvp $(SINGLE_VVP)
+	@echo "### 五级流水线（主实现）"
+	@SIM_VVP=$(SIM_BUILD)/tb_rv32i_core.vvp bash scripts/run_riscv_tests.sh rv32ui
+	@echo ""
+	@echo "### 单周期基线（阶段 1 黄金参考）"
+	@SIM_VVP=$(SINGLE_VVP) bash scripts/run_riscv_tests.sh rv32ui
+
+riscv-test-pipe: $(SIM_BUILD)/tb_rv32i_core.vvp
+	@SIM_VVP=$(SIM_BUILD)/tb_rv32i_core.vvp bash scripts/run_riscv_tests.sh rv32ui
+
+riscv-test-single: $(SINGLE_VVP)
+	@SIM_VVP=$(SINGLE_VVP) bash scripts/run_riscv_tests.sh rv32ui
 
 # 阶段 4（异常/中断）的判据，当前预期有失败
 riscv-test-mi: $(SIM_BUILD)/tb_rv32i_core.vvp
-	@bash scripts/run_riscv_tests.sh rv32mi
+	@SIM_VVP=$(SIM_BUILD)/tb_rv32i_core.vvp bash scripts/run_riscv_tests.sh rv32mi
 
 riscv-tests:
 	@bash scripts/build_riscv_tests.sh

@@ -1,0 +1,31 @@
+############ 阶段2/3 验收（五级流水线 + 冒险处理）2026-09-13 15:09
+
+--- 工具链 ---
+  OK 项: 9
+--- 软件 ---
+  PASS
+--- 仿真 ---
+ *** 全部 testbench PASS ***
+--- lint / fmt ---
+  PASS
+
+--- riscv-tests：五级流水线 ---
+============================================================
+  仿真    : build/sim/tb_rv32i_core.vvp
+  套件    : rv32ui
+  PASS    : 42
+  FAIL    : 0
+============================================================
+
+--- riscv-tests：单周期基线 ---
+============================================================
+  仿真    : build/sim/tb_rv32i_core_single.vvp
+  套件    : rv32ui
+  PASS    : 42
+  FAIL    : 0
+============================================================
+
+--- 冒险事件计数（阶段3 验收证据）---
+  ld_st      METRICS load_use_stall=149  flush=11  redirect=6  retire=1002
+  ma_data    METRICS load_use_stall=54  flush=11  redirect=6  retire=419
+  simple     METRICS load_use_stall=0  flush=10  redirect=5  retire=80

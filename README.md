@@ -78,13 +78,24 @@ Pangu100Pro-SoC/
 | `make sw` / `make coremark` | 交叉编译通过 |
 | `make sim` | 全部 testbench PASS |
 | `make lint` / `make fmt-check` | PASS |
-| **`make riscv-test`** | **官方 riscv-tests `rv32ui-p-*` 42 PASS / 0 FAIL** ← 阶段 1 验收判据 |
+| **`make riscv-test`** | **官方 riscv-tests `rv32ui-p-*` 流水线与单周期各 42 PASS / 0 FAIL** |
 
-RTL 交付在 `rtl/core/`（约 1090 行可综合 SystemVerilog）：单周期数据通路、
+RTL 交付在 `rtl/core/`（约 1600 行可综合 SystemVerilog）：**五级流水线**
+（IF/ID/EX/MEM/WB）+ 完整冒险处理（数据前递 / load-use 停顿 / 分支冲刷）、
 全 RV32I 指令、Zicsr/Zifencei、M-mode CSR、异常处理、非对齐访存。
 
-**下一步是阶段 2**：把单周期改成 5 级流水线（IF/ID/EX/MEM/WB），
-验收判据是同一套 42 个测试仍然全 PASS。
+`rv32i_single.sv` 是阶段 1 的单周期版本，**刻意保留**作黄金参考 ——
+两个实现共用同一个 testbench 与同一套测试，靠 `-P...IMPL=0/1` 切换编译，
+流水线出问题时可用它快速判断是设计问题还是新引入的回归。
+
+```bash
+make riscv-test-pipe     # 只跑五级流水线
+make riscv-test-single   # 只跑单周期基线
+make riscv-test          # 两个都跑
+```
+
+**下一步是阶段 4**：M-mode 异常/中断精确提交（软件/定时器/外部中断、
+`mret` 恢复），验收判据是 `rv32mi-p-*` PASS。
 
 ## 三个必须先解决的硬前提
 

@@ -16,7 +16,11 @@
 `timescale 1ns / 1ps
 `default_nettype none
 
-module tb_rv32i_core;
+module tb_rv32i_core #(
+    /* 1 = 五级流水线（主实现），0 = 单周期基线。
+       由编译期 -Ptb_rv32i_core.IMPL=<n> 指定。 */
+    parameter int IMPL = 1
+);
 
   localparam logic        [31:0] BASE           = 32'h8000_0000;
   localparam int unsigned        MEM_BYTES      = 64 * 1024;
@@ -50,6 +54,14 @@ module tb_rv32i_core;
   logic        [31:0] result = 32'h0;
   int unsigned        n = 0;
 
+  /* 冒险事件计数（阶段 3 验收：证明 load-use 停顿与分支冲刷确实发生） */
+  int unsigned        cnt_load_use = 0;
+  int unsigned        cnt_flush = 0;
+  int unsigned        cnt_redirect = 0;
+  int unsigned        cnt_retire = 0;
+  logic               metrics_en = 1'b0;
+  int unsigned        metrics_arg = 0;
+
   mem_async #(
       .MEM_BYTES(MEM_BYTES),
       .BASE     (BASE)
@@ -66,7 +78,9 @@ module tb_rv32i_core;
       .d_error(dmem_error)
   );
 
-  rv32i_core u_core (
+  rv32i_core #(
+      .PIPELINED(IMPL != 0)
+  ) u_core (
       .clk       (clk),
       .rst_n     (rst_n),
       .imem_addr (imem_addr),
@@ -105,9 +119,6 @@ module tb_rv32i_core;
       tr_pc[tr_cnt%TRACE_DEPTH] <= dbg_pc;
       tr_inst[tr_cnt%TRACE_DEPTH] <= imem_rdata;
       tr_trap[tr_cnt%TRACE_DEPTH] <= dbg_trap;
-      tr_we[tr_cnt%TRACE_DEPTH] <= u_core.reg_we & ~dbg_trap;
-      tr_rd[tr_cnt%TRACE_DEPTH] <= u_core.rd;
-      tr_wd[tr_cnt%TRACE_DEPTH] <= u_core.wb_data;
       tr_cnt <= tr_cnt + 1;
     end
   end
@@ -121,22 +132,46 @@ module tb_rv32i_core;
     for (int unsigned i = 0; i < n_show; i++) begin
       int unsigned k;
       k = (base + i) % TRACE_DEPTH;
-      $display("    PC=%08x I=%08x we=%0b x%0d<-%08x%s", tr_pc[k], tr_inst[k], tr_we[k], tr_rd[k],
-               tr_wd[k], tr_trap[k] ? "  <TRAP>" : "");
+      $display("    PC=%08x I=%08x%s", tr_pc[k], tr_inst[k], tr_trap[k] ? "  <TRAP>" : "");
     end
   endtask
 
-  /* 失败时打印寄存器堆快照：定位"哪个寄存器值不对"最直接 */
-  task automatic dump_regs();
-    $display("  --- 寄存器堆 ---");
-    for (int unsigned i = 1; i < 32; i++) begin
-      $write("    x%-2d=%08x", i, u_core.u_regfile.regs[i]);
-      if (i % 4 == 0) $write("\n");
+  /* 失败时打印寄存器堆快照：定位"哪个寄存器值不对"最直接。
+     u_dut 在 generate 块里，层次路径依实现而不同，故两边各写一份。 */
+  generate
+    if (IMPL != 0) begin : g_dbg
+      always_ff @(posedge clk) begin
+        if (rst_n && metrics_en) begin
+          if (u_core.g_pipe.u_dut.load_use_stall) cnt_load_use <= cnt_load_use + 1;
+          if (u_core.g_pipe.u_dut.flush_ifid) cnt_flush <= cnt_flush + 1;
+          if (u_core.g_pipe.u_dut.ex_do_redirect) cnt_redirect <= cnt_redirect + 1;
+          if (u_core.g_pipe.u_dut.wb_valid_q) cnt_retire <= cnt_retire + 1;
+        end
+      end
+
+      task automatic dump_regs();
+        $display("  --- 寄存器堆 ---");
+        for (int unsigned i = 1; i < 32; i++) begin
+          $write("    x%-2d=%08x", i, u_core.g_pipe.u_dut.u_regfile.regs[i]);
+          if (i % 4 == 0) $write("\n");
+        end
+        $write("\n");
+        $display("    mcause=%08x  mepc=%08x  mtvec=%08x", u_core.g_pipe.u_dut.u_csr.mcause_q,
+                 u_core.g_pipe.u_dut.u_csr.mepc_q, u_core.g_pipe.u_dut.u_csr.mtvec_q);
+      endtask
+    end else begin : g_dbg
+      task automatic dump_regs();
+        $display("  --- 寄存器堆 ---");
+        for (int unsigned i = 1; i < 32; i++) begin
+          $write("    x%-2d=%08x", i, u_core.g_single.u_dut.u_regfile.regs[i]);
+          if (i % 4 == 0) $write("\n");
+        end
+        $write("\n");
+        $display("    mcause=%08x  mepc=%08x  mtvec=%08x", u_core.g_single.u_dut.u_csr.mcause_q,
+                 u_core.g_single.u_dut.u_csr.mepc_q, u_core.g_single.u_dut.u_csr.mtvec_q);
+      endtask
     end
-    $write("\n");
-    $display("    mcause=%08x  mepc=%08x  mtvec=%08x", u_core.u_csr.mcause_q, u_core.u_csr.mepc_q,
-             u_core.u_csr.mtvec_q);
-  endtask
+  endgenerate
 
   /* 存储日志（+TRACE_STORE=1 打开）：排查"写没落盘"类问题 */
   logic        trace_store = 1'b0;
@@ -158,6 +193,10 @@ module tb_rv32i_core;
     if (!$value$plusargs("HEX=%s", hex_path)) begin
       $display("FATAL: 缺少 +HEX=<path> 参数");
       $fatal(1);
+    end
+
+    if ($value$plusargs("METRICS=%d", metrics_arg)) begin
+      metrics_en = (metrics_arg != 0);
     end
 
     if ($value$plusargs("TRACE_STORE=%d", trace_store_en)) begin
@@ -191,8 +230,13 @@ module tb_rv32i_core;
     if (!done) begin
       $display("RESULT %s : TIMEOUT  最后PC=0x%08x  已跑 %0d 周期", test_name, dbg_pc, n);
       dump_trace();
-      dump_regs();
+      g_dbg.dump_regs();
       $fatal(1);
+    end
+
+    if (metrics_en) begin
+      $display("METRICS load_use_stall=%0d  flush=%0d  redirect=%0d  retire=%0d", cnt_load_use,
+               cnt_flush, cnt_redirect, cnt_retire);
     end
 
     if (result == 32'd1) begin
@@ -200,7 +244,7 @@ module tb_rv32i_core;
     end else begin
       $display("RESULT %s : FAIL  tohost=%0d (0x%08x)  (%0d 周期)", test_name, result, result, n);
       dump_trace();
-      dump_regs();
+      g_dbg.dump_regs();
       $fatal(1);
     end
 

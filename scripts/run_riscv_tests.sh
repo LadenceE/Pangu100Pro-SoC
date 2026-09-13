@@ -27,7 +27,9 @@ case "$SUITE" in
 esac
 
 BIN="build/riscv-tests"
-SIM="build/sim/tb_rv32i_core.vvp"
+# 可用 SIM_VVP 覆盖，用于跑不同实现：
+#   SIM_VVP=build/sim/tb_rv32i_core_single.vvp scripts/run_riscv_tests.sh
+SIM="${SIM_VVP:-build/sim/tb_rv32i_core.vvp}"
 LOGDIR="test/riscv-tests-logs"
 TIMEOUT_S=300
 
@@ -85,7 +87,8 @@ done
 
 echo ""
 echo "============================================================"
-echo "  套件    : ${PATTERNS[*]}"
+echo "  仿真    : $SIM"
+    echo "  套件    : ${PATTERNS[*]}"
 echo "  PASS    : $pass"
 echo "  FAIL    : $fail"
 if [ "$fail" -gt 0 ]; then
