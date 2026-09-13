@@ -44,7 +44,9 @@ SIM_SRC  := $(wildcard sim/model/*.sv) $(wildcard sim/tb/*.sv)
 # TB 编译时链接：存储模型 + 全部 RTL（不含其它 TB，避免重复声明）
 SIM_COMMON := $(wildcard sim/model/*.sv) $(RTL_SRC)
 SIM_TBS  := $(patsubst sim/tb/%.sv,$(SIM_BUILD)/%.vvp,$(wildcard sim/tb/*.sv))
-SW_PROGS := $(filter-out coremark,$(notdir $(patsubst %/,%,$(dir $(wildcard sw/*/main.c)))))
+SW_PROGS_C := $(notdir $(patsubst %/,%,$(dir $(wildcard sw/*/main.c))))
+SW_PROGS_S := $(notdir $(patsubst %/,%,$(dir $(wildcard sw/*/main.S))))
+SW_PROGS   := $(filter-out coremark,$(SW_PROGS_C) $(SW_PROGS_S))
 
 # ---------------- 编译选项 ----------------
 CFLAGS  := -march=$(ARCH) -mabi=$(ABI) -mcmodel=medany \
@@ -54,7 +56,7 @@ LDFLAGS := -T $(PROJ)/sw/common/link.ld -Wl,--no-warn-rwx-segments
 LDLIBS  :=
 
 .PHONY: help toolcheck sw coremark sim sim-verbose lint fmt fmt-check riscv-tests riscv-test riscv-test-pipe riscv-test-single riscv-test-mi sizes \
-        pds-env pds-license pds-project synth devmap pnr timing bit check check-full clean distclean
+        pds-env pds-license pds-project synth devmap pnr timing bit check check-full irq-test clean distclean
 .DEFAULT_GOAL := help
 
 # 不要把 .elf 当作可丢弃的中间文件（否则链式规则会删掉它）
@@ -85,6 +87,7 @@ help:
 	@echo "    riscv-test-pipe   只跑五级流水线"
 	@echo "    riscv-test-single 只跑单周期基线"
 	@echo "    riscv-test-mi     跑 rv32mi-p-*（阶段4判据）"
+	@echo "    irq-test          跑自研中断/异常测试（sw/irq）"
 	@echo ""
 	@echo "  代码质量"
 	@echo "    lint          对 rtl/ 跑 verible 语法检查"
@@ -103,7 +106,7 @@ help:
 	@echo ""
 	@echo "  提交门禁"
 	@echo "    check         toolcheck + lint + fmt-check + sim（快速）"
-	@echo "    check-full    再加 riscv-test 全量（约 2 分钟）"
+	@echo "    check-full    再加 irq-test 与 riscv-test 全量（约 2 分钟）"
 	@echo ""
 	@echo "  清理"
 	@echo "    clean         删除 build/"
@@ -154,6 +157,11 @@ sw: $(foreach p,$(SW_PROGS),$(SW_BUILD)/$(p).hex)
 
 $(SW_BUILD)/%.elf: sw/%/main.c sw/common/start.S sw/common/link.ld | $(SW_BUILD)
 	@echo "  CC      $@"
+	@$(CC) $(CFLAGS) $(LDFLAGS) $(PROJ)/sw/common/start.S $< -o $@ $(LDLIBS)
+
+# 纯汇编程序（如中断/异常测试需要精确控制 trap 流程）
+$(SW_BUILD)/%.elf: sw/%/main.S sw/common/start.S sw/common/link.ld | $(SW_BUILD)
+	@echo "  AS      $@"
 	@$(CC) $(CFLAGS) $(LDFLAGS) $(PROJ)/sw/common/start.S $< -o $@ $(LDLIBS)
 
 $(SW_BUILD)/%.bin: $(SW_BUILD)/%.elf
@@ -320,6 +328,15 @@ riscv-test: $(SIM_BUILD)/tb_rv32i_core.vvp $(SINGLE_VVP)
 	@echo "### 单周期基线（阶段 1 黄金参考）"
 	@SIM_VVP=$(SINGLE_VVP) bash scripts/run_riscv_tests.sh rv32ui
 
+# 自研中断/异常测试（纯汇编，需 TB 提供中断源）
+IRQ_AT ?= 100
+irq-test: $(SW_BUILD)/irq.hex $(SIM_BUILD)/tb_rv32i_core.vvp
+	@printf "  %-28s " "irq (中断/向量/mret)"; \
+	 out=$$($(VVP) $(SIM_BUILD)/tb_rv32i_core.vvp +HEX=$(SW_BUILD)/irq.hex \
+	       +TOHOST=$$(printf "%d" 0x$$($(PROJ)/.tools/riscv/usr/bin/riscv64-unknown-elf-nm $(SW_BUILD)/irq.elf | awk '$$3=="tohost"{print $$1}')) \
+	       +IRQ_AT=$(IRQ_AT) 2>&1 | grep -E '^RESULT'); \
+	 if echo "$$out" | grep -q PASS; then echo "$$out"; else echo "$$out"; exit 1; fi
+
 riscv-test-pipe: $(SIM_BUILD)/tb_rv32i_core.vvp
 	@SIM_VVP=$(SIM_BUILD)/tb_rv32i_core.vvp bash scripts/run_riscv_tests.sh rv32ui
 
@@ -414,7 +431,7 @@ check: toolcheck lint fmt-check sim
 	@echo " *** 提交门禁通过（未跑 riscv-test，用 make check-full 跑全量）***"
 	@echo "============================================================"
 
-check-full: check riscv-test
+check-full: check irq-test riscv-test
 	@echo ""
 	@echo "============================================================"
 	@echo " *** 全量验证通过 ***"

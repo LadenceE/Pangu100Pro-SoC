@@ -78,23 +78,46 @@ module tb_rv32i_core #(
       .d_error(dmem_error)
   );
 
+  /* 中断源：可编程定时器 + 外部中断电平。
+     +IRQ_AT=<n> / +IRQ_EXT=<n>：第 n 个周期起拉高（0 = 不拉）。
+     这样不用额外外设就能测中断路径。 */
+  logic        irq_timer = 1'b0;
+  logic        irq_ext = 1'b0;
+  int unsigned irq_at = 0;
+  int unsigned irq_ext_at = 0;
+  int unsigned irq_dbg_arg = 0;
+  logic        irq_dbg_en = 1'b0;
+  int unsigned cyc_win = 0;
+  int unsigned cyc_win_n = 0;
+  int unsigned cyc_cnt = 0;
+
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      cyc_cnt <= cyc_cnt + 1;
+      if (irq_at != 0 && cyc_cnt >= irq_at) irq_timer <= 1'b1;
+      if (irq_ext_at != 0 && cyc_cnt >= irq_ext_at) irq_ext <= 1'b1;
+    end
+  end
+
   rv32i_core #(
       .PIPELINED(IMPL != 0)
   ) u_core (
-      .clk       (clk),
-      .rst_n     (rst_n),
-      .imem_addr (imem_addr),
-      .imem_rdata(imem_rdata),
-      .imem_error(imem_error),
-      .dmem_addr (dmem_addr),
-      .dmem_we   (dmem_we),
-      .dmem_be   (dmem_be),
-      .dmem_wdata(dmem_wdata),
-      .dmem_rdata(dmem_rdata),
-      .dmem_error(dmem_error),
-      .dbg_pc    (dbg_pc),
-      .dbg_commit(dbg_commit),
-      .dbg_trap  (dbg_trap)
+      .clk        (clk),
+      .rst_n      (rst_n),
+      .imem_addr  (imem_addr),
+      .imem_rdata (imem_rdata),
+      .imem_error (imem_error),
+      .dmem_addr  (dmem_addr),
+      .dmem_we    (dmem_we),
+      .dmem_be    (dmem_be),
+      .dmem_wdata (dmem_wdata),
+      .dmem_rdata (dmem_rdata),
+      .dmem_error (dmem_error),
+      .irq_timer_i(irq_timer),
+      .irq_ext_i  (irq_ext),
+      .dbg_pc     (dbg_pc),
+      .dbg_commit (dbg_commit),
+      .dbg_trap   (dbg_trap)
   );
 
   always #5 clk = ~clk;
@@ -140,6 +163,39 @@ module tb_rv32i_core #(
      u_dut 在 generate 块里，层次路径依实现而不同，故两边各写一份。 */
   generate
     if (IMPL != 0) begin : g_dbg
+      /* 中断触发日志（+IRQ_DBG=1）：看每次 take 的 PC / cause / 目标 */
+      logic irq_dbg;
+      assign irq_dbg = irq_dbg_en;
+
+      /* 按周期窗口的全量 trace（+CYC_WIN=<起始周期> +CYC_N=<条数>）:
+     环缓冲只有 256 条，长跑时看不到关键窗口 */
+      always_ff @(posedge clk) begin
+        if (rst_n && cyc_win != 0 && cyc_cnt >= cyc_win && cyc_cnt < cyc_win + cyc_win_n)
+          $display(
+              "  [C%0d] PC=%08x I=%08x v=%b trap=%b",
+              cyc_cnt,
+              dbg_pc,
+              imem_rdata,
+              u_core.g_pipe.u_dut.id_valid_q,
+              dbg_trap
+          );
+      end
+
+
+      always_ff @(posedge clk) begin
+        if (rst_n && irq_dbg && u_core.g_pipe.u_dut.int_take)
+          $display(
+              "  [IRQ] cyc=%0d epc=%08x cause=%0d target=%08x (IF=%08x EX=%08x ID=%08x)",
+              cyc_cnt,
+              u_core.g_pipe.u_dut.int_epc,
+              u_core.g_pipe.u_dut.irq_cause,
+              u_core.g_pipe.u_dut.irq_target,
+              u_core.g_pipe.u_dut.pc_q,
+              u_core.g_pipe.u_dut.ex_pc_q,
+              u_core.g_pipe.u_dut.id_pc_q
+          );
+      end
+
       always_ff @(posedge clk) begin
         if (rst_n && metrics_en) begin
           if (u_core.g_pipe.u_dut.load_use_stall) cnt_load_use <= cnt_load_use + 1;
@@ -194,6 +250,14 @@ module tb_rv32i_core #(
       $display("FATAL: 缺少 +HEX=<path> 参数");
       $fatal(1);
     end
+
+    if ($value$plusargs("IRQ_AT=%d", irq_at));
+    if ($value$plusargs("CYC_WIN=%d", cyc_win));
+    if ($value$plusargs("CYC_N=%d", cyc_win_n));
+    if ($value$plusargs("IRQ_DBG=%d", irq_dbg_arg)) begin
+      irq_dbg_en = (irq_dbg_arg != 0);
+    end
+    if ($value$plusargs("IRQ_EXT=%d", irq_ext_at));
 
     if ($value$plusargs("METRICS=%d", metrics_arg)) begin
       metrics_en = (metrics_arg != 0);

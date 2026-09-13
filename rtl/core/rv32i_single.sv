@@ -321,6 +321,10 @@ module rv32i_single (
       .trap_tval  (trap_tval),
       .mret_en    (is_mret),
       .retire     ((~trap) & rst_n),
+      /* 单周期基线不实现中断 —— 它是 ISA 正确性的黄金参考，
+         中断在流水线上验证。这里显式接地，避免悬空引 X。 */
+      .irq_timer_i(1'b0),
+      .irq_ext_i  (1'b0),
       .mtvec      (csr_mtvec),
       .mepc       (csr_mepc),
       .mstatus_mie(csr_mstatus_mie),

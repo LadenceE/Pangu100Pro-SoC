@@ -30,6 +30,10 @@ module rv32i_core #(
     input  logic [31:0] dmem_rdata,
     input  logic        dmem_error,
 
+    /* ---- 中断请求（来自平台外设）---- */
+    input logic irq_timer_i,
+    input logic irq_ext_i,
+
     output logic [31:0] dbg_pc,
     output logic        dbg_commit,
     output logic        dbg_trap
@@ -38,20 +42,22 @@ module rv32i_core #(
   generate
     if (PIPELINED) begin : g_pipe
       rv32i_pipeline u_dut (
-          .clk       (clk),
-          .rst_n     (rst_n),
-          .imem_addr (imem_addr),
-          .imem_rdata(imem_rdata),
-          .imem_error(imem_error),
-          .dmem_addr (dmem_addr),
-          .dmem_we   (dmem_we),
-          .dmem_be   (dmem_be),
-          .dmem_wdata(dmem_wdata),
-          .dmem_rdata(dmem_rdata),
-          .dmem_error(dmem_error),
-          .dbg_pc    (dbg_pc),
-          .dbg_commit(dbg_commit),
-          .dbg_trap  (dbg_trap)
+          .clk        (clk),
+          .rst_n      (rst_n),
+          .imem_addr  (imem_addr),
+          .imem_rdata (imem_rdata),
+          .imem_error (imem_error),
+          .dmem_addr  (dmem_addr),
+          .dmem_we    (dmem_we),
+          .dmem_be    (dmem_be),
+          .dmem_wdata (dmem_wdata),
+          .dmem_rdata (dmem_rdata),
+          .dmem_error (dmem_error),
+          .irq_timer_i(irq_timer_i),
+          .irq_ext_i  (irq_ext_i),
+          .dbg_pc     (dbg_pc),
+          .dbg_commit (dbg_commit),
+          .dbg_trap   (dbg_trap)
       );
     end else begin : g_single
       rv32i_single u_dut (

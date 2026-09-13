@@ -115,10 +115,59 @@ exception and performs no writeback"*，**两种行为都接受**。因此选择
    若把 CSR 写放到 MEM/WB，`csrw mepc, t0` 隔一两条就 `mret` 的序列会读到旧值。
 6. **bubble 用 valid 位表示**，不靠清空控制信号 —— 后者漏一位就是"幽灵写回"。
 
-### 阶段 4：M-mode 异常/中断精确提交
+### 阶段 4：M-mode 异常/中断精确提交 ✅ 已完成
 - 异常在 MEM 级提交，flush 年轻指令；`mret` 恢复；软件/定时器/外部中断
 - **验收**：自研异常测试（ecall/ebreak/非法指令/错位访问/定时器中断/mret 返回）逐条核对；
   riscv-tests `rv32ui-p-*` 与 `rv32mi-p-*` PASS；波形确认异常精确提交
+
+**验收结果（实测）**：
+
+| 项 | 结果 |
+|---|---|
+| `make riscv-test-pipe` | rv32ui **42/42** + rv32mi **16/16** |
+| `make riscv-test-single` | rv32ui **42/42** + rv32mi **16/16** |
+| `make irq-test`（自研汇编） | **PASS**，180 周期 |
+| 反面验证（不给中断源） | 正确失败（tohost=11），证明测试本身有效 |
+
+自研测试 `sw/irq/main.S` 覆盖两条路径，每条都校验 `mcause` / `mstatus.MIE`/`MPIE` /
+`mepc` / `mtval`，并验证 `mret` 正确返回：
+
+| 路径 | 期望 | 实测 |
+|---|---|---|
+| A. `mtvec` 直接模式（mode=0） | 中断跳 BASE = `0x800020EC` | ✅ |
+| B. `mtvec` 向量模式（mode=1） | 中断跳 BASE + 4×cause = `0x8000218C` | ✅ |
+
+**中断实现要点**（参考 lowRISC Ibex / NEORV32 / VexRiscv 的做法，源码级核对）：
+
+- 接受点：**MEM 有指令完成时**。此刻"最老的未执行指令"就是 EX/ID/IF 里最老的那条，
+  取它作 `mepc`，并把 EX/ID/IF 全部冲掉 —— 不重不漏。
+- 优先级：`MEM 异常 > 中断 > EX 异常/跳转/mret`。EX 级那条比正在完成的 MEM 指令年轻，
+  会被冲掉重取，所以它的异常和跳转这次都不该生效。
+- `mip` **纯组合**：`MSIP` 来自寄存器，`MTIP`/`MEIP` 直接来自硬件输入（零延迟通路）。
+- 中断优先级按规范：多个 M 模式中断同时挂起时 **MEI > MSI > MTI**（反直觉但是原文）。
+- `mtvec.mode=1` 时**只有中断向量化，异常仍跳 BASE**。
+- `mepc` 对中断 = 下一条要执行的指令；对异常 = 出错指令。
+
+**修掉的三个真 bug**：
+
+1. **`mret` 没有冲刷流水线**（阶段 3 遗留）—— 它改了 PC 却没冲刷，错误路径上的
+   非法指令继续流进 EX 触发伪异常。`rv32mi-p-ma_fetch` 正是故意在 `mret` 后紧跟
+   一条 `unimp` 来抓这个。此前 rv32ui 全过纯属侥幸（错误路径上恰好没有非法指令）。
+2. **中断的 off-by-one**：最初写 `mepc = pc_q`（IF 级）却 `flush_ifid` 清掉 ID 级 ——
+   而流水线年龄是 `WB > MEM > EX > ID(id_pc_q) > IF(pc_q)`，`pc_q` **更年轻**，
+   于是每次中断**静默跳过一条指令**。
+3. **中断与 EX 重定向同拍时 PC 不跳**：中断的 CSR 副作用写下去了，但 PC 多路器
+   让 `ex_do_redirect` 优先，中断的跳转被吞掉 —— 表现为"中断被记下但没进 handler"。
+
+**已知简化（明确记录，不假装实现）**：
+
+- **PMP 只实现 CSR 与 WARL 语义，不做地址匹配（enforcement）**。对 M 模式而言
+  未加锁（L=0）的项本就不参与检查，本核又只有 M 模式，实际影响极小
+  （规范原文："PMP can grant permissions to S and U modes... and can revoke
+  permissions from M-mode, which by default has full permissions"）。
+- **Sdtrig 硬连线为"无触发器"**：`tselect`/`tdata1-3`/`tcontrol` 读出 0、写不保留。
+  这是合法的 WARL 行为；`rv32mi-p-breakpoint` 会据此自动跳过各断点阶段。
+- RV32 只有 `pmpcfg0`/`pmpcfg2`（`0x3A1`/`0x3A3` 应非法）——**尚未收紧**，列为待办。
 
 ### 阶段 5：2 路组相联 Cache
 - I-Cache：只读，2 路组相联，LRU

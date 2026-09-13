@@ -41,6 +41,10 @@ module rv32i_pipeline (
     input  logic [31:0] dmem_rdata,
     input  logic        dmem_error,
 
+    /* ---- 中断请求（来自平台外设）---- */
+    input logic irq_timer_i,
+    input logic irq_ext_i,
+
     /* ---- 观测 ---- */
     output logic [31:0] dbg_pc,
     output logic        dbg_commit,
@@ -391,43 +395,82 @@ module rv32i_pipeline (
    * ============================================================ */
   logic [31:0] csr_mtvec, csr_mepc, csr_mie, csr_mip;
   logic csr_mstatus_mie;
+  logic irq_pending;
+  logic [31:0] irq_cause;
 
   /* MEM 的异常比 EX 的老，优先 */
   logic csr_trap_en;
   logic [31:0] csr_trap_cause, csr_trap_epc, csr_trap_tval;
 
-  assign csr_trap_en    = mem_trap | ex_trap;
-  assign csr_trap_cause = mem_trap ? mem_trap_cause : ex_trap_cause;
-  assign csr_trap_epc   = mem_trap ? mem_pc_q : ex_pc_q;
-  assign csr_trap_tval  = mem_trap ? mem_trap_tval : ex_trap_tval;
+  /* ---- 中断提交 ----
+     接受的时机与恢复点必须自洽，这里踩过两个坑：
+
+     坑 1（off-by-one，静默跳过一条指令）：
+       最初写成 `mepc = pc_q` 且 `flush_ifid`。但流水线年龄是
+       WB > MEM > EX > ID(id_pc_q) > IF(pc_q) —— pc_q 那条【更年轻】，
+       而 flush_ifid 清掉的却是 ID 里更老的 id_pc_q。
+       结果：恢复点指向更年轻的那条，ID 那条永远不会执行。
+
+     坑 2（CSR 写序错乱）：
+       在 IF 接受中断时，更老的 `csrs mstatus` 可能还在 ID 级，
+       它下一拍才写 mstatus，会把 trap 刚清掉的 MIE 又置回 1，
+       导致中断连发、mepc 被覆盖。
+
+     现在的做法：**在 MEM 有指令完成时接受**。此刻"最老的未执行指令"
+     就是 EX/ID/IF 里最老的那条，把它作为恢复点，并把 EX/ID/IF 全部冲掉。
+     这样：
+       - 比它老的指令（MEM/WB）都已提交，不会再改 CSR、也不会再异常
+       - 恢复点就是被冲掉的最老指令，不重不漏
+       - EX 级那条会被重新取指执行，所以它的 CSR 写必须压掉（见 ex_csr_we）
+     参考实现：lowRISC Ibex 在指令边界提交并保存未执行指令的 PC；
+     NEORV32 只在恰好一拍宽的 S_EXECUTE 判定；VexRiscv 排空流水后从末级注入。 */
+  logic [31:0] int_epc;
+  assign int_epc = ex_valid_q ? ex_pc_q : id_valid_q ? id_pc_q : pc_q;
+
+  logic int_take;
+  /* 注意：不排除 ex_trap / ex_do_redirect —— 它们属于 EX 级那条指令，
+     它比正在完成的 MEM 指令【年轻】，会被冲掉并重新取指执行，
+     所以它的异常/跳转这次都不该生效。中断优先级高于 EX 级的一切。 */
+  assign int_take = irq_pending & mem_valid_q & ~mem_trap & ~stall;
+
+  assign csr_trap_en = mem_trap | ex_trap | int_take;
+  assign csr_trap_cause = mem_trap  ? mem_trap_cause
+                        : int_take  ? (`MCAUSE_INT_BIT | irq_cause)
+                                    : ex_trap_cause;
+  assign csr_trap_epc = mem_trap ? mem_pc_q : int_take ? int_epc : ex_pc_q;
+  assign csr_trap_tval = mem_trap ? mem_trap_tval : ex_trap ? ex_trap_tval : 32'h0;
 
   /* CSR 写：bubble / 本指令异常 / 被更老指令的异常冲掉时都不写。
      CSRRW 总是写；CSRRS/CSRRC 在源为 0 时不写（规范要求，无副作用）。 */
   logic ex_csr_we;
   assign ex_csr_we = ex_valid_q & (ex_csr_op_q != `CSR_NONE)
-                   & ~ex_trap & ~mem_trap
+                   & ~ex_trap & ~mem_trap & ~int_take
                    & ((ex_csr_op_q == `CSR_RW) | (ex_csr_src != 32'h0));
 
   csr_file u_csr (
-      .clk        (clk),
-      .rst_n      (rst_n),
-      .raddr      (ex_csr_addr_q),
-      .rdata      (ex_csr_rdata),
-      .rvalid     (ex_csr_rvalid),
-      .wr_en      (ex_csr_we),
-      .wr_addr    (ex_csr_addr_q),
-      .wr_data    (ex_csr_wdata),
-      .trap_en    (csr_trap_en),
-      .trap_cause (csr_trap_cause),
-      .trap_epc   (csr_trap_epc),
-      .trap_tval  (csr_trap_tval),
-      .mret_en    (ex_valid_q & ex_is_mret_q & ~mem_trap),
-      .retire     (wb_valid_q),
-      .mtvec      (csr_mtvec),
-      .mepc       (csr_mepc),
-      .mstatus_mie(csr_mstatus_mie),
-      .mie        (csr_mie),
-      .mip        (csr_mip)
+      .clk          (clk),
+      .rst_n        (rst_n),
+      .raddr        (ex_csr_addr_q),
+      .rdata        (ex_csr_rdata),
+      .rvalid       (ex_csr_rvalid),
+      .wr_en        (ex_csr_we),
+      .wr_addr      (ex_csr_addr_q),
+      .wr_data      (ex_csr_wdata),
+      .trap_en      (csr_trap_en),
+      .trap_cause   (csr_trap_cause),
+      .trap_epc     (csr_trap_epc),
+      .trap_tval    (csr_trap_tval),
+      .mret_en      (ex_valid_q & ex_is_mret_q & ~mem_trap & ~int_take),
+      .retire       (wb_valid_q),
+      .irq_timer_i  (irq_timer_i),
+      .irq_ext_i    (irq_ext_i),
+      .irq_pending_o(irq_pending),
+      .irq_cause_o  (irq_cause),
+      .mtvec        (csr_mtvec),
+      .mepc         (csr_mepc),
+      .mstatus_mie  (csr_mstatus_mie),
+      .mie          (csr_mie),
+      .mip          (csr_mip)
   );
 
   /* ============================================================
@@ -452,20 +495,32 @@ module rv32i_pipeline (
   assign ex_redirect_any  = ex_do_redirect | ex_trap | ex_mret_redirect;
 
   logic flush_ifid, flush_idex, flush_exmem;
-  assign flush_ifid = mem_redirect | ex_redirect_any;
-  assign flush_idex = mem_redirect | ex_redirect_any | stall;
-  assign flush_exmem = mem_redirect | ex_trap;
+  /* 中断要冲掉 EX/ID/IF 三级 —— 它们都比正在完成的 MEM 指令年轻，
+     会被重新取指执行（恢复点就是其中最老的那条）。 */
+  assign flush_ifid = mem_redirect | ex_redirect_any | int_take;
+  assign flush_exmem = mem_redirect | ex_trap | int_take;
+  assign flush_idex = mem_redirect | ex_redirect_any | stall | int_take;
 
   assign dbg_trap = csr_trap_en;
 
   /* ============================================================
    * 8. PC 控制
    * ============================================================ */
-  logic [31:0] trap_target;
+  logic [31:0] trap_target, irq_target;
+
+  /* mtvec.mode = 0（直接）：异常与中断都跳 BASE
+     mtvec.mode = 1（向量）：**异常仍跳 BASE**，只有中断跳 BASE + 4×cause。
+     这是规范原文语义，容易写成"异常也向量化"——那是错的。 */
   assign trap_target = {csr_mtvec[31:2], 2'b00};
+  assign irq_target  = (csr_mtvec[1:0] == 2'b01)
+                     ? ({csr_mtvec[31:2], 2'b00} + {irq_cause[4:0], 2'b00})
+                     : {csr_mtvec[31:2], 2'b00};
 
   always_comb begin
-    if (mem_redirect) pc_next = trap_target;  /* MEM 异常最老，优先 */
+    /* 优先级：MEM 的异常最老 -> 中断（只冲年轻指令）
+       -> EX 的异常/跳转/mret（它们都属于会被冲掉的那条，这次不生效） */
+    if (mem_redirect) pc_next = trap_target;
+    else if (int_take) pc_next = irq_target;
     else if (ex_trap) pc_next = trap_target;
     else if (ex_do_redirect) pc_next = ex_target;
     else if (ex_valid_q & ex_is_mret_q) pc_next = csr_mepc;

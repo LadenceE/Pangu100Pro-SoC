@@ -44,12 +44,22 @@ module csr_file (
     /* ---- 计数器：本周期是否 retire 了一条指令 ---- */
     input logic retire,
 
+    /* ---- 中断请求（来自平台外设，低有效电平）----
+       MTIP / MEIP 由硬件驱动；MSIP 是 mip 里软件可写的那一位。
+       参考 Ibex 的做法：mip 是**纯组合**的，这样 WFI 之类才能靠它唤醒。 */
+    input logic irq_timer_i,  /* -> mip.MTIP (bit 7)  */
+    input logic irq_ext_i,    /* -> mip.MEIP (bit 11) */
+
     /* ---- 供 core 使用的输出 ---- */
     output logic [31:0] mtvec,
     output logic [31:0] mepc,
     output logic        mstatus_mie,
     output logic [31:0] mie,
-    output logic [31:0] mip
+    output logic [31:0] mip,
+
+    /* ---- 中断判定结果（给 core 用）---- */
+    output logic        irq_pending_o,
+    output logic [31:0] irq_cause_o
 );
 
   /* ---------------- 状态 ---------------- */
@@ -61,7 +71,10 @@ module csr_file (
   logic [31:0] mtval_q;
   logic [31:0] mscratch_q;
   logic [31:0] mie_q;
-  logic [31:0] mip_q;
+  logic [31:0] mip_q;  /* 只存软件可写的 MSIP，其余位来自硬件输入 */
+
+  /* mip 的哪些位是软件可写的：只有 MSIP(bit3) */
+  localparam logic [31:0] MIP_SW_MASK = 32'h0000_0008;
 
   logic [63:0] mcycle_q;
   logic [63:0] minstret_q;
@@ -88,7 +101,37 @@ module csr_file (
   assign mepc        = mepc_q;
   assign mstatus_mie = mstatus_mie_q;
   assign mie         = mie_q;
-  assign mip         = mip_q;
+  /* mip 组合而成：MSIP 来自寄存器，MTIP/MEIP 直接来自硬件输入。
+     这样"外设拉高 -> 中断挂起"是零延迟的组合通路。 */
+  logic [31:0] mip_comb;
+  assign mip_comb = (mip_q & MIP_SW_MASK)
+                  | (irq_timer_i ? 32'h0000_0080 : 32'h0000_0000)
+                  | (irq_ext_i   ? 32'h0000_0800 : 32'h0000_0000);
+  assign mip = mip_comb;
+
+  /* ---- 中断判定 ----
+     全局使能 mstatus.MIE 与每类使能 mie.* 相与，再按规范规定的优先级仲裁：
+     多个 M 模式中断同时挂起时，处理优先级【递降】为 MEI > MSI > MTI。
+     （这点反直觉但是规范原文；参考 Ibex 的实现一致。） */
+  logic irq_take_req;
+  logic [4:0] irq_code;
+
+  always_comb begin
+    irq_take_req = 1'b1;
+    if (mie_q[`IRQ_M_EXT] & mip_comb[`IRQ_M_EXT]) begin
+      irq_code = `IRQ_M_EXT;
+    end else if (mie_q[`IRQ_M_SOFT] & mip_comb[`IRQ_M_SOFT]) begin
+      irq_code = `IRQ_M_SOFT;
+    end else if (mie_q[`IRQ_M_TIMER] & mip_comb[`IRQ_M_TIMER]) begin
+      irq_code = `IRQ_M_TIMER;
+    end else begin
+      irq_take_req = 1'b0;
+      irq_code     = 5'd0;
+    end
+  end
+
+  assign irq_pending_o = mstatus_mie_q & irq_take_req;
+  assign irq_cause_o   = {27'b0, irq_code};
 
   /* ---------------- 组合读 ---------------- */
   always_comb begin
