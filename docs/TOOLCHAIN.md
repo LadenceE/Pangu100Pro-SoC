@@ -435,6 +435,38 @@ D:\BaiduPCS-Rust-v2.0.1-windows-x86_64\downloads\
 `-period 1000`（1 MHz）并报 `SDC-2025` 警告。竞赛要冲主频，这一条必须自己写。
 本项目的 `constr/top.fdc` 已按 27 MHz（`-period 37.037`）约束。
 
+### 9.6 官方 RISC-V 参考设计：`pgr_picorv32`
+
+从 `8_软核/Embedded.zip` 里解出（内层 590 MB，解压后 568 MB），
+已存到 `.tools/board/softcore/pgr_picorv32_v1_0/`（gitignored）。
+
+内容：完整 PDS 工程（`pnr/picorv32.pds`）+ PLL IP + 约束 + 仿真 + **已生成的码流**，
+外加官方《PicoRV32 DEMO 应用指南》PDF。
+
+> ⚠️ **目标器件是 `Logos / PGL22G / -7 / BG256`，输入时钟 50 MHz** ——
+> 与我们本板（Logos2 / PG2L100H / -6 / FBG676，27 MHz）**都不同**，
+> 所以**其中的引脚约束不可用**。它的价值在下面三点。
+
+| 可复用的东西 | 位置 | 对我们的用处 |
+|---|---|---|
+| **PLL 输出的时序约束写法** | `pnr/source/PICORV32_c.fdc` | 阶段 7 冲主频必需 |
+| **`simpleuart.v`（137 行）** | `src/picosoc/` | 阶段 7 CoreMark 串口输出 |
+| **`picosoc.v`（184 行）** | `src/picosoc/` | 存储映射外设的组织方式 |
+
+官方 PLL 约束原文（50 MHz 输入 ×4 → 200 MHz）：
+
+```
+create_clock -name {clk_in}  clk_50m -period {20} -waveform {0.000 10.000}
+create_generated_clock -name {sys_clk} -source [get_ports {clk_50m}] \
+    [get_pins {u_pll.clkout0}] -master_clock [get_clocks {clk_in}] -multiply_by {4}
+```
+
+即 PDS 里用 `create_generated_clock` + `[get_pins {u_pll.clkout0}]` 约束 PLL 输出，
+这是把 CPU 从 27 MHz 提到更高频率的标准做法。
+
+外设寄存器映射的参考（`picosoc.v`）：`perp_addr + 0x10` = UART 数据、
+`+0x20` = GPIO 输出、`+0x30` = GPIO 输入。
+
 ### 9.5 Windows 侧解包工具
 
 WSL 里**没有** `unrar` / `7z` / `bsdtar`，但 Windows 侧装过 **7-Zip**，可走 interop：
