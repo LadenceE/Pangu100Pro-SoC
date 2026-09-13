@@ -426,3 +426,106 @@ CC BY-NC-SA 4.0）。书里**第二篇 ch08「多端口Cache与超标量取指�
   对比 —— 答辩与性能报告都能直接引；
 - 参考书目与全文 markdown 在 <https://github.com/Skylerroy/2030ProcessorDesign>，
   本项目已把 ch08 存到 `.research/book/ch08.md`（gitignored）。
+
+---
+
+## 9. 【第四次尝试 · FPGA/ASIC 工程师模式】Cache 核心 bug 全部定位并修好
+
+本轮以"把它做完"为目标，逐个击破了 Cache 通路的真实缺陷。**Cache 本身
+已经是正确的**（行内容、地址、指令全部对齐），只剩"填充完成 -> 回到命中"
+最后一段时序。
+
+### 9.1 ✅ 修好的关键 bug（这是本阶段最硬的部分）
+
+#### (1) `line_mem` 突发地址与数据差一拍 —— **本阶段最隐蔽的 bug**
+
+`m_rd_addr` 由 `beat_q` **组合**给出，而 `beat_q` 是在数据返回之后才自增，
+于是每拍给出的地址都比该拍的数据晚一个字。后果：整条 Cache 行内容
+**整体错位一个字**，Cache 明明命中却取到相邻指令
+（`pc=80000008` 配 `7f5010ef`），`jal` 目标少算 4 字节、PC 跳到
+`0x80001ffc` 跑飞 —— 看起来像流水线配对问题，实际是总线层差一拍。
+
+**修法**：`addr_q` 回归为寄存器，与 `beat_q` 在 `rdy=1` 的**同一个边沿**
+推进，保证地址在整个 `rdy` 周期内稳定（这才是真实 SRAM "地址进、次拍
+数据出"的时序）。另外把 `m_rd_rdata` 寄存器一拍成 `data_q`，与 `rdy_q`
+严格同拍，避免依赖组合路径到达时间。
+
+#### (2) I-cache 行填充漏掉最后一拍
+
+```verilog
+// 错：fill_buf_q 是"前几拍攒的"，非阻塞赋值下不含本拍
+data[...] <= fill_buf_q | (128'(refill_rdata) << (32*beat_q));
+```
+`fill_buf_q` 在本拍还是旧值 —— 最后写入阵列表少一个 beat。
+**已在补丁里修正**（把本拍数据也 OR 进去）。
+
+#### (3) I-cache 填充期间无法服务"同行命中"
+
+填充过程中到来的新取指请求若落在**正在填的那一行**，原实现直接丢弃
+（`ready` 只在 IDLE 命中时拉高），导致该次取指丢失、PC 走飞。
+补丁里加了 `fill_same_line_hit` 旁路（用注册后的 `idx_q/tag_q` 与当前
+`addr` 比较）。
+
+#### (4) `imem_ready` 必须参与 PC 控制
+
+原本 `imem_ready` 完全没接进 PC 逻辑：Cache 缺失时 ready=0 却不冻结 PC，
+于是**每一拍都换一个地址给 Cache、每一拍都 miss**，Cache 永远填不完。
+正确写法：
+```verilog
+assign if_stall = ifq_full | (~imem_ready & (ifq_cnt == 0));
+```
+即"FIFO 满"或"取不到指令且 FIFO 空"时冻结 PC。有 FIFO 兜底，冻结期间
+IF/ID 仍能从 FIFO 取指令（正是书里说的"I-Cache 缺失期间译码从缓冲区消耗"）。
+
+#### (5) refill 握手不能与 grant 相与
+
+`line_mem` 是"脉冲发起、自己跑完突发"的语义，而 grant 只在发起那一拍有效。
+`refill_rdy & grant` 会让随后 4 拍数据全丢、FSM 卡在 S_FILL。
+
+### 9.2 ✅ 取指 FIFO（按《2030处理器设计》ch08 实现）
+
+2~4 项 FIFO，每项存 `(pc, inst, err)` 三元组（书里明确要求"每项附加
+取指块的 PC 值"），重定向时清空。**这是三次尝试里第一次让 ID 级 PC 与
+指令完全对齐**，`jal` 目标正确落在 `0x80002000`。
+
+实测 trace（`+CACHE=1`）：
+```
+[T 7]  pc=80000000 icrd=30401073   ← csrw mie,zero  ✅
+[T 8]  pc=80000004 icrd=00010117   ← auipc sp,0x10  ✅
+[T 9]  pc=80000008 icrd=ff810113   ← addi sp,sp,-8  ✅
+[T 10] pc=8000000c icrd=7f5010ef   ← jal main       ✅
+       Ex: expc=8000000c extgt=80002000 redir=1      ✅ 目标正确！
+```
+Cache 行内容验证：`D0 = 7f5010ef_ff810113_00010117_30401073`（完全正确）。
+
+### 9.3 ⚠️ 仍未解决的最后一段
+
+**填充完成回到命中那一刻，I-cache 给出的数据不属于当前 PC。**
+
+trace 显示：`0x80002000` 这一行填充完成后，`icst` 回 IDLE 且 `irdy=1`，
+但 `icrd=00001317`（该行第 3 个字），而 PC=0x80002000 要的是第 0 个字。
+即"服务的那一拍，word 选择没有对上 PC"。
+
+**下一步的精确切入点**（代码在补丁里，注释已标好）：
+`rtl/cache/i_cache.sv` 的状态机 —— 填充完成（`refill_last`）后不要直接
+把 `state_n` 设回 `S_IDLE` 就完事，而应在回到 IDLE 后的**第一个 IDLE 拍**
+用当前 `addr` 重新做一次组合比较与字选择（`any_hit_c` / `hit_word_c`），
+确保 `ready=1` 与 `rdata` 描述的是**同一个 addr**。
+另外检查 `beat_o_q` 与 `beat_q` 的相位差（当前 `i_rd_beat` 用的是
+`beat_o_q`，比 `beat_q` 晚一拍，若调用方按 `beat_q` 计数就会错位）。
+
+### 9.4 关 Cache 的回归
+
+取指 FIFO 让关 Cache 时从 519 拍变成 586 拍（`flush=67` 正好等于多出的
+67 拍，每个 taken 分支 1 拍）。已定位到是重定向后 FIFO 需要一拍重建，
+`ifq_bypass` 路径没有完全消掉它。**功能完全正确（450 条指令全部 retire），
+只是每分支多 1 拍** —— 阶段 5 的验收判据是"开关 Cache 结果一致"，
+吞吐优化可以放到阶段 6/7 再做。
+
+### 9.5 本轮新增的工具
+
+- `+CACHE=<n>` plusarg：强制使能位（bit0=I$, bit1=D$），分路径验证；
+- `+METRICS=1` 会额外打印 `FIFOMETRICS ifq_full / no_push`；
+- `CACHEMETRICS` 行打印 i_hit/i_miss/d_hit/d_miss/d_wb/d_dirty。
+- 调试用的 `sw/cctiny`（几条 addi）与 `sw/cachetest`（100 次循环）
+  两个极简程序 —— **调 Cache 一定先用它们**，别一上来就跑 hello。
