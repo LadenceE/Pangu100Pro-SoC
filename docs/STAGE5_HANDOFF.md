@@ -1,0 +1,238 @@
+# 阶段 5（2 路组相联 Cache）进行中交接
+
+> 最后更新：阶段 5 第一次尝试收尾时。**工作树已恢复到 HEAD（绿），
+> 未完成的集成工作全部归档在 `.wip-stage5/`。**
+> 读这份文档前先读 `docs/HANDOFF.md`。
+
+---
+
+## 0. 一句话现状
+
+阶段 0–4 仍然全绿（`make check-full` 通过）。**阶段 5 没有完成**：
+Cache 的三块 RTL 写完了、lint 干净、结构经过论证，但**集成进流水线时
+被一个 iverilog 端口级问题卡住**（见 §3）。为了不把仓库留在红的
+状态，我把工作树恢复到了 HEAD，并把全部阶段性成果归档在 `.wip-stage5/`。
+
+---
+
+## 1. `.wip-stage5/` 里有什么
+
+| 文件 | 内容 | 状态 |
+|---|---|---|
+| `stage5-wip.patch` | 对 7 个已跟踪文件的完整改动（可直接 `git apply`） | 已验证能用，1336 行 |
+| `i_cache.sv` | 2 路组相联只读 I-Cache，LRU | lint 干净，**未在整机验证** |
+| `d_cache.sv` | write-back + write-allocate D-Cache，LRU，写回 FSM | lint 干净，**未在整机验证** |
+| `cache_ctrl.sv` | 路由 / refill 仲裁 / CSR(0x7C0-0x7C3) / 排空-失效序列 | lint 干净，**未在整机验证** |
+| `line_mem.sv` | 行填充突发 + 行写回时序层（参数化 LAT/GAP） | **已单独验证** |
+| `rv32i_pipeline.sv` / `rv32i_core.sv` / `tb_rv32i_core.sv` | 集成版（出问题的版本） | 备份供对照 |
+
+恢复方式：
+
+```bash
+cd /home/ladence/projects/Pangu100Pro-SoC
+git apply .wip-stage5/stage5-wip.patch
+cp .wip-stage5/{i_cache,d_cache,cache_ctrl}.sv rtl/cache/
+cp .wip-stage5/line_mem.sv sim/model/
+```
+
+---
+
+## 2. 已经**验证通过**的部分（这些是真实成果，别推翻）
+
+把补丁应用后，下面这些改动是**独立可验证**的：
+
+### 2.1 `mem_model` 分层重构（已通过 42/42 + 16/16）
+
+原来 `mem_model` 既是"理想存储器"又隐含时序。现在拆成两层：
+
+```
+mem_model  —— 理想组合存储器（单字读、字节使能写、整行写）★不含任何时序
+line_mem   —— 唯一体现硬件时序的地方（行填充突发 + 行写回）
+```
+
+`line_mem` 参数化：`BEATS` / `LAT_CYCLES` / `GAP_CYCLES`，可以做
+**"突发 vs 单次传输"的效率对比实验**（赛题提分点），改 GAP 就能出数据。
+
+**验证**：单周期核直连新版 `mem_model`，rv32ui 42/42 + rv32mi 16/16
+全过 —— 说明这层重构是行为等价的。
+
+### 2.2 LSU 双 phase 拆分 + `dmem_ready` 握手（已通过 42/42 + 16/16）
+
+核对外只发**对齐字访问**；非对齐 load/store 拆成两拍：
+
+```
+phase0: addr            , be = mem_be[3:0], wdata = mem_store_data_q[31:0]
+phase1: addr + 4        , be = mem_be[7:4], wdata = mem_store_data_q[63:32]
+```
+
+`dmem_ready` 拉低时冻结整条流水线（PC / IF-ID / ID-EX / EX-MEM 全保持），
+MEM 的地址与字节使能不变、指令原地重发 —— 因为"MEM 提交"就是
+`wb_valid_q <= mem_valid_q`，冻结 MEM 天然让写回时序正确。
+
+**验证**：单周期核跑通全量（它不使用 ready，但共用同一套存储接口）。
+
+### 2.3 三个 Cache 模块的结构（lint 干净）
+
+- `i_cache.sv`：**命中单拍**（IDLE 当拍组合比较 tag + 读阵列，ready=1），
+  miss 时 `FILL → DONE` 填充后重放。**刻意不做"注册查找"拍** —— 那会让
+  取指变 2 拍一次，整机周期数相对阶段 2-4 基线整体偏移，A/B 对比失效。
+- `d_cache.sv`：**命中单拍完成**；miss 走 `WB(可选) → REFILL → COMMIT`。
+  **不需要请求队列** —— 因为 ready=0 冻结 MEM 级，核的 `dmem_addr/be/wdata`
+  在此期间保持不变，只需把这条请求锁进 `cap_*`，处理完再合并 store。
+  ⚠️ 合并 store 必须用锁存的 `cap_addr`，不能用端口 `addr`（放行那一拍它可能已变）。
+- `cache_ctrl.sv`：路由（可缓存区 + 使能 → Cache，否则 bypass）、refill 仲裁
+  （I$ 优先）、CSR、以及**使能位切换 / fence.i 的排空-失效序列**。
+
+**CSR 定义**（机器模式自定义区间，已确认 0x7C0 未被占用）：
+
+| 地址 | 名字 | 语义 |
+|---|---|---|
+| 0x7C0 | `mcachectrl` | RW[1:0]=使能（I$=bit0, D$=bit1）；RO[2]=BUSY [3]=DONE |
+| 0x7C1 | `mcachehit` | {I$命中[31:16], D$命中[15:0]}，读不清零 |
+| 0x7C2 | `mcachemiss` | {I$缺失[31:16], D$缺失[15:0]} |
+| 0x7C3 | `mcachemisc` | {D$写回行数[31:16], D$脏行数[15:0]} |
+
+---
+
+## 3. ⚠️ 卡住的地方（下次从这里开始）
+
+### 症状
+
+集成后取指恒为 X，第 2 条指令就报 `instruction access fault`。
+逐层探针显示：
+
+```
+ctrl.imem_rd  = 30401073   ← cache_ctrl 的输出端口，正确
+pipe.imem_rd  = 30401073   ← 用显式中间线接进来，也正确
+core.imem_rd  = xxxxxxxx   ← rv32i_core 的 imem_rdata 输入端口，X
+tb.imem_rd    = xxxxxxxx
+```
+
+同时 iverilog 报：
+
+```
+warning: input port imem_rdata is coerced to inout.
+warning: input port imem_error is coerced to inout.
+warning: input port dmem_rdata is coerced to inout.
+warning: input port dmem_error is coerced to inout.
+warning: input port dmem_ready is coerced to inout.
+```
+
+### 已经排除的可能
+
+- **不是** `cacheable()` 的 X 传播 —— 已改成逐位比较（X 只会让它判 0，
+  安全走 bypass）。**这个修法要保留**，是真实缺陷。
+- **不是** cache_ctrl 的逻辑错 —— 它的输出端口值是对的。
+- **不是**端口名写错 —— 用 `.imem_rdata(cache_imem_rdata)` 接显式中间线
+  也一样，中间线的值是**对的**。
+- **不是**缺少 `.imem_valid()` 连接 —— 那个已经补上了（补上之前是另一个
+  症状：PC 完全不动）。
+
+### 最可疑的方向（下次优先查）
+
+`rv32i_core.sv` 里 **两个 generate 分支都在写同一批名字**：
+
+```systemverilog
+if (PIPELINED) begin : g_pipe
+    rv32i_pipeline u_dut ( .imem_rdata(imem_rdata), ... );   // 子模块输出→父端口
+end else begin : g_single
+    assign imem_rdata = m_...;                                // (曾经) 父端口被 assign
+    rv32i_single u_dut ( .imem_rdata(imem_rdata), ... );      // 同一个端口又是子模块输入
+end
+```
+
+两处都在"用"同一个端口名，而 `imem_rdata` 在 `g_pipe` 里是被驱动、
+在 `g_single` 里是驱动别人 —— iverilog 把它统一当成 inout 处理，
+于是 `g_pipe` 分支里父模块端口不再传播子模块的输出。
+
+**建议的验证/修法**（按顺序试）：
+
+1. **先做最小复现**：`build/probe/probe2.sv` 那个模式（core + ctrl +
+   line_mem + mem_model，全部显式端口连接，不用 generate）当时是**能跑通
+   取指的**。把 `g_single` 整个删掉、只看 `g_pipe`，验证端口是否恢复。
+2. **如果确认是这个原因**：把两个实现拆成**两个独立的顶层模块**
+   （`rv32i_core_pipe.sv` / `rv32i_core_single.sv`），TB 用 `-P` 选；
+   或者让 `rv32i_core` 只做端口壳、两种实现的端口名互不重叠。
+3. **另一个备选**：把 Cache 从 `rv32i_pipeline` 内部挪出来，放回
+   testbench 或一个独立的 `rv32i_soc` 顶层（pipeline 只保留纯核端口）。
+   `build/probe/probe2.sv` 证明这个接法能跑通。
+
+### 参考：debug 时用过的最小复现
+
+`.wip-stage5/probe2.sv` 那个文件（在 `build/probe/` 里被清理掉了，
+但补丁里没有 —— 结构见 §3 的"建议方向 3"）：core + cache_ctrl +
+line_mem + mem_model 全部显式连接，**取指 8 拍全部正确**
+（`pc=80000000→...→80002004`，`ctrl_uca` 与 `rd` 都对）。
+这强烈说明 **DUT 逻辑是对的，问题出在 `rv32i_core` 的端口/generate 结构**。
+
+---
+
+## 4. ⚠️ 本轮新踩的坑（都值得记进 `docs/PLAN.md`）
+
+1. **`imem_valid` 漏连**：给流水线加输出端口后忘了在 TB 里接，
+   `cache_ctrl` 的输入悬空成 X → 取指恒 X + 第 2 条指令 access fault。
+   **症状与"Cache 逻辑错"极像，但根因是接线。**
+   教训：加端口后 `grep` 一遍所有例化点。
+
+2. **`mem_trap` 的条件不能只看地址**：写成
+   `~mem_addr_ok | dmem_error` 时，**非访存指令**（`jal main`）的
+   `dmem_addr` 只是 ALU 结果的"顺带连线"（下一条 PC），不在 RAM 范围内
+   → 被判 load access fault → 整机在第 3 条指令跳 0x0 反复复位。
+   必须加 `else if (!mem_is_access) mem_trap = 1'b0;` 这一支。
+   同理 `dmem_error` 必须用 `dmem_read` 限定（store 与非访存指令不报）。
+
+3. **`ex_store_be` 必须 16 位**：拆两个 phase 后，phase1 要用 `be[7:4]`。
+   原来写 `logic [7:0] ex_store_be` 再 `<< ex_alu_y[1:0]`，偏移 3 时
+   高 4 位被移位截断成 0 → 非对齐 store 直接丢字节
+   （`ma_data` / `sb` / `sh` 全挂）。**改成 16 位后 10 个 rv32ui 失败
+   全修好**（从 32/42 回到 42/42）。
+
+4. **iverilog 的"数组读取不能包在 function 里"比 HANDOFF §6 坑 1 更广**：
+   不仅 `always_comb` 会踩，**纯连续赋值也会**。`mem_model` 里
+   `assign rd_rdata = rdata_of(addr);` 这种写法会让读端口永远停在初值。
+   修法见 `.wip-stage5/mem_model`（在 `stage5-wip.patch` 里）：
+   每个端口各自展开成 `(in_range(a) && widx(a) < WORDS) ? mem[widx(a)] : 32'h0`。
+
+5. **TB 的 `rst_n` 必须显式给**：`tb_flow_smoke` 原来没有 `rst_n`，
+   而 `mem_model` 新加的带异步复位的观测寄存器一旦被例化，
+   那个 always_ff 就永远不执行（`negedge rst_n` 从没发生）。
+   加一个明确的复位脉冲序列即可。
+
+6. **TB 激励要在 negedge 上改**：在 `initial` 里 `@(posedge clk)` 之后
+   再改信号，会和模块的 `always_ff` 抢同一个时隙 —— 表现为
+   "信号在 TB 里明明是 1，模块里却看到 0"（行写测试卡了很久）。
+   改成 `@(negedge clk)` 驱动、posedge 采样。
+
+7. **`cacheable()` 要写成逐位比较**：`(a & MASK) == (BASE & MASK)` 在 `a`
+   含 X 时整体求值为 X，会让 `i_use_cache=X`，进而
+   `imem_rdata = X ? ... : ...` 也是 X。展开成两个 1 位比较再 `&`，
+   X 只会让它判 0（安全走 bypass）。
+
+---
+
+## 5. 子代理调研的关键结论（已经付过成本，直接用）
+
+派子代理做了 VexRiscv / Ibex / NEORV32 的**源码级**调研，结论：
+
+| 问题 | 结论 |
+|---|---|
+| 非对齐 + Cache | **三个核没有一个用"非对齐绕过 Cache"**：VexRiscv 精确陷入（cause 4/6），NEORV32 在 LSU 就抑制 `stb`，Ibex 拆两次。我们选"LSU 拆两拍"是对的，但**没有可抄的实现**。 |
+| bypass 一致性 | neorv32 (`neorv32_cache.vhd:208-219`)：命中且脏→先写回、命中且干净→先失效、未命中→才旁路。**但它的前提是"同一地址既可缓存又走 bypass"（AMO）**；我们按地址区划分，前提不成立，所以**不需要每次 bypass 都探测缓存**，只需处理模式切换。 |
+| `fence.i` | neorv32 `core_complex.vhd:243`：`fence.i` **顺带 flush D$**（保证 I$ 重新取到最新指令）。值得照抄。 |
+| 写回失败 | neorv32 `cache.vhd:274`：**保持 valid+dirty**，不丢数据。 |
+| 替换策略 | **三个核没有一个是 LRU**（VexRiscv 轮转 one-hot，NEORV32 直接映射，Ibex 缺文件）。我们 PLAN 写的 2 路 + LRU 没有可抄对象 —— 但 2 路下 1 位即精确 LRU，比轮转 one-hot 更省，继续用。 |
+| 命中计数器 | **三个核都没有**（VexRiscv 的 `rspCounter` 是死逻辑无 reader；NEORV32 HPM 事件表无 cache 事件）。**必须自研**。建议 32 位、hit/miss 各计一次访问、读不清零。 |
+
+---
+
+## 6. 下次的推荐路线
+
+1. **先解开 §3 的端口问题**（优先试"删掉单周期分支/两个独立顶层"）。
+   `build/probe/probe2.sv` 那个接法已经证明 DUT 逻辑是通的。
+2. 解开后**保持 Cache 默认关闭**（CSR 复位值 0），先跑
+   `make check-full` 确认"关 Cache 与基线逐周期一致"。
+3. 再用自研程序写 `mcachectrl` 打开，跑一遍全量。
+4. 之后才是命中率统计、`sw/cachetest`、文档。
+
+**注意**：`PLAN.md` 阶段 5 的判据是"Cache 开启/关闭下 riscv-tests 结果
+一致"，**不是**"带上 Cache 跑得更快" —— 先把一致性做出来，性能是阶段 7。
