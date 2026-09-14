@@ -529,3 +529,70 @@ trace 显示：`0x80002000` 这一行填充完成后，`icst` 回 IDLE 且 `irdy
 - `CACHEMETRICS` 行打印 i_hit/i_miss/d_hit/d_miss/d_wb/d_dirty。
 - 调试用的 `sw/cctiny`（几条 addi）与 `sw/cachetest`（100 次循环）
   两个极简程序 —— **调 Cache 一定先用它们**，别一上来就跑 hello。
+
+---
+
+## 10. 【第五次尝试】又找到一个真 bug：meta 部分写 —— 但仍未收口
+
+### 10.1 ✅ 新修：`meta` 的"整字赋 1 位"错误（真实缺陷）
+
+`i_cache` 的元数据是 **每个 set 2 位**（每路 1 位 valid）：
+
+```verilog
+logic [1:0] meta[SETS];   /* bit w = way w 的 valid */
+```
+
+但填充时写的是：
+
+```verilog
+meta[idx_q][fill_way_q] <= 1'b1;   // ❌ 对 2 位元素整字赋值 1 位
+```
+
+这**不是**"只置某一路的 valid"，而是**把整个 2 位元素赋成 `2'b01` 或
+`2'b10`** —— 于是每次填充都会把**另一路的 valid 一起清掉**。
+在 2 路组相间 + LRU 交替替换下，缓存永远只能有一个路有效，
+另一路刚填好就被作废：表现为**同一行被反复填充、命中始终不成立**。
+
+**修法**（已在补丁里）：
+
+```verilog
+meta[idx_q] <= fill_way_q ? {1'b1, meta[idx_q][0]}
+                          : {meta[idx_q][1], 1'b1};
+```
+
+> 同类风险检查：`d_cache` 用的是独立的 `valid_bit[set][way]` 与
+> `dirty[set][way]`（都是一维元素），**不存在**这个问题；
+> `i_cache` 只有这一处 meta 写。
+
+### 10.2 ⚠️ 仍未收口的原因（诚实说明）
+
+修掉 meta 之后，`+CACHE=1` 仍然 TIMEOUT。但本轮的验证工具本身也出了问题：
+我为观察 tag/meta 加的多个 `$display` 探针**只打印了调试块里的第一条**
+（iverilog 对同一 `always_ff` 内多条 `$display` 的处理），导致关键的
+tag/meta 数值一直没看到 —— 我在这一轮里**有相当一部分时间是在跟这个
+观察工具较劲，而不是跟 DUT 较劲**。这是方法上的失误，下一次应当：
+
+1. **一条 `always_ff` 只放一条 `$display`**（或用 `$fwrite` 写文件，
+   已验证可行 —— 本项目前面几轮就是这么做的，稳定可靠）；
+2. 或者把观察量**拼成一个长格式串**一次打印。
+
+### 10.3 已确认正确的部分（可直接复用）
+
+- `line_mem` 突发时序（地址与数据严格配对，含 `LAT/GAP` 参数化）；
+- I-cache 的行内容与取指：`D0 = 7f5010ef_ff810113_00010117_30401073`，
+  四条启动指令逐拍取对（`jal` 目标 = `0x80002000` 正确）；
+- 取指 FIFO（每项带 PC）+ `if_stall = ifq_full | (~imem_ready & 空)`；
+- 端口方向（`inout wire`）与 `imem_ready` 由核输出的修正；
+- `refill_rdy` 不与 grant 相与。
+
+### 10.4 下一次的精确切入点（按顺序）
+
+1. **先把探针改成文件输出**（`$fwrite` 到 `build/probe/*.txt`），
+   一次把 `set_of / tag_of / tag[0] / meta[0] / idx_q / tag_q / wo_q`
+   全部记下来，看清"填充完成后命中判定为什么仍不成立"；
+2. 重点看 `tag_q` 与 `tag[idx_q][fill_way_q]` 是否相等、
+   `meta[idx_q]` 的位是否落在 `fill_way_q` 对应的那一位；
+3. 若两者都对，则问题在 `any_hit_c` 的组合路径或 PC 与 `set_of`
+   的对应关系上（怀疑点：重定向后 PC 到位与 `lookup` 的相位）。
+4. 最后再处理"关 Cache 586 拍 vs 基线 519 拍"的 67 拍偏差
+   （`flush=67`，每个 taken 分支 1 拍；功能正确，属吞吐优化）。
