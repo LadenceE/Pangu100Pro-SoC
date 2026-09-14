@@ -670,3 +670,107 @@ assert s.count(old) == 1, f"replacement anchor not found: {old[:60]}"
 请一律视为**未经证实**。基于**代码阅读**的结论（meta 部分写、
 `imem_ready` 未接 PC、`refill_rdy` 与 grant 相与、`line_mem` 地址相位、
 填充漏末拍）是可靠的，因为它们是从源码直接看出来的。
+
+---
+
+## 12. 【第七次尝试】独立验证台 + 又修掉 3 个真 bug，D$ 已能正确填充/提交
+
+本轮改用了**正确的方法**：新建 `sim/tb/tb_cache_unit.sv`（独立单元验证台），
+**不再碰共用的 tb_rv32i_core.sv**，所以 `make check` 全程保持绿色。
+每次编译都显式检查退出码，不再出现"编译失败却跑旧 vvp"的情况。
+
+### 12.1 ✅ 本轮修掉的 3 个真 bug
+
+#### (1) 流水线读数据端口必须是 `inout wire` —— 这是"端口恒 X"的真正解法
+
+`rv32i_pipeline` 里 `imem_rdata / imem_error / dmem_rdata / dmem_error /
+dmem_ready` 这几个端口，在模块内部是**由 cache_ctrl 驱动的**（文件末尾有
+`assign`）。声明成 `input logic` 时，iverilog 按 LRM 12.3.8 把它们强制转成
+inout，而**转换后"子模块输出 → 父模块端口"这条路的传播不可靠**：
+cache_ctrl 的输出完全正确，但父模块端口恒为 X。
+
+改为显式 `inout wire` 后立刻正常（取指 4 条启动指令逐拍正确）。
+**这条同样适用于 `rv32i_core` 包装层** —— 第 9 节里那个"端口恒 X"就是这个
+机理，只是当时只在 core 层修，没有意识到 pipeline 层有同样的问题。
+
+#### (2) refill 请求必须是**电平**，且覆盖整个填充状态
+
+```verilog
+// i_cache：原来只在 IDLE 缺失那一拍拉高 -> 脉冲
+assign refill_req = (state == S_IDLE) & lookup & ~any_hit_c;
+// 修正：S_FILL 期间也必须保持
+assign refill_req = ((state == S_IDLE) & lookup & ~any_hit_c) | (state == S_FILL);
+```
+`d_cache` 同理（把 `S_REFILL` 加进去）。
+
+**为什么必须这样**：`refill_req` 是"我要这一行数据"的**电平**语义，而
+`line_mem` 是"给一个脉冲、自己跑完突发"。若请求是脉冲，一旦当下端口被
+另一个 Cache 占着，这个脉冲就被吞掉，发起方永远等不到数据、FSM 卡死。
+（实测：D$ 卡在 store 之后的 load，PC 原地打转。）
+
+#### (3) refill 端口仲裁：**单一所有者 + 只在获得所有权那一拍发脉冲**
+
+```verilog
+localparam OWN_NONE=0, OWN_I=1, OWN_D=2;
+// owner 保有期间绝不易主；拥有者撤销请求才释放
+case (owner)
+  OWN_NONE: if (ic_refill_req) owner <= OWN_I; else if (dc_refill_req) owner <= OWN_D;
+  OWN_I:    if (!ic_refill_req) owner <= OWN_NONE;
+  OWN_D:    if (!dc_refill_req) owner <= OWN_NONE;
+endcase
+assign line_rd_req = (i_refill_grant & ~owner_was_i) | (d_refill_grant & ~owner_was_d);
+```
+之前试过两版都有竞态："每拍按优先级组合算 grant"会在 owner 交接时丢突发；
+"pend 锁存 + 组合 grant"同样会中途易主。owner 寄存器版本逻辑最直白，
+也彻底避免了两类竞态。
+
+### 12.2 ✅ D$ 已经能正确工作（关键验证）
+
+`+CACHE=2` 跑 `cctiny` 的 trace 显示，D$ 在 store 缺失时完整走完了
+**REFILL 4 拍 → COMMIT** 流程，并正确提交了 store：
+
+```
+  [DM] c=26 a=80001000 we=1 d=00000001 rdy=1 st=0     ← store 命中
+  [DM] c=27 a=80001004 we=0 d=00000000 rdy=0 st=2     ← load 缺失，进 REFILL
+  [ST] cyc=34 sta=80001000 wdata=00000001             ← store 被提交进 Cache ✅
+```
+`[ST]` 是新增的"**已提交 store**"观测端口（见 §12.3）。
+
+### 12.3 ⚠️ 一个重要的验证学教训：write-back Cache 不能靠"看总线"判断完成
+
+D$ 是 write-back，**store 命中时不会出现在存储器总线上**。原 TB 靠
+"看到对 tohost+4 的写"来判断程序结束 —— 这在关闭 Cache 时成立，但
+**开着 D$ 时永远等不到**，于是误报 TIMEOUT（实测踩到）。
+
+修法：在 `d_cache` 里加"已提交 store"观测端口
+（`dbg_st_commit / dbg_st_addr / dbg_st_wdata`，命中写与 miss 合并写都算），
+一路透传到 TB；并把读回结果改成从 **D$ 阵列**里取
+（`peek_tohost()`：先查 D$ 的 valid+tag，未命中再退回 mem_model）。
+
+> 这条对阶段 7（CoreMark/UART）同样重要：**任何"写外设/写内存即完成"的
+> 判据在 write-back 下都必须改成看"提交"而不是看总线。**
+
+### 12.4 ⚠️ 仍未解决：整机跑不到结束
+
+`+CACHE=2` 时第二条 store（写 `tohost+4`）没有被提交，程序在
+`0x80000024..0x8000002c` 的自旋里打转、TB 超时。已确认 D$ 本身能提交
+（§12.2），所以问题在"store 之后 D$ 未回到 IDLE / 或第二条 store 未被
+再次发起"这一段。**下一步的精确切入点**：
+在 `d_cache` 的 `S_COMMIT` 退出与 `ready` 恢复之间打点，
+确认 `busy` 是否真的落下、以及核心是否重新发起了被暂停的那条访存。
+
+### 12.5 本轮遗留资产（都在 `.wip-stage5/`）
+
+- `tb_cache_unit.sv` —— **独立单元验证台（可编译、可运行）**，
+  这是本轮最有价值的产出：以后再调 Cache 不必碰共用 TB。
+- `i_cache.sv` / `d_cache.sv` / `cache_ctrl.sv` / `line_mem.sv`：
+  含本轮 3 个修复。
+- 运行方式：`iverilog -g2012 -I rtl/core -o build/sim/tb_cache_unit.vvp
+  sim/tb/tb_cache_unit.sv sim/model/*.sv rtl/core/*.sv rtl/cache/*.sv`
+  （源文件列表里有通配符，别写进注释，会被当嵌套注释结束符）
+
+### 12.6 当前状态
+
+- 工作树 = **HEAD 全绿**（`make check` 通过）
+- 回归基线未破：Cache 相关代码全部隔离在 `.wip-stage5/`，
+  共用 TB 与既有 RTL 一行未改
