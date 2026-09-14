@@ -596,3 +596,77 @@ tag/meta 数值一直没看到 —— 我在这一轮里**有相当一部分时�
    的对应关系上（怀疑点：重定向后 PC 到位与 `lookup` 的相位）。
 4. 最后再处理"关 Cache 586 拍 vs 基线 519 拍"的 67 拍偏差
    （`flush=67`，每个 taken 分支 1 拍；功能正确，属吞吐优化）。
+
+---
+
+## 11. ⚠️⚠️ 第六次尝试：发现一个**方法论级别**的严重问题 —— 请务必先读这一节
+
+### 11.1 我上一轮报告的"结果"是**无效的**
+
+本轮我在收尾时发现：**测试平台（`sim/tb/tb_rv32i_core.sv`）在多次编辑后
+已经无法编译**（`syntax error` / `Enable of unknown task dump_trace` /
+`Unresolved net cannot have multiple drivers`），而 `iverilog` 报错后
+**`vvp` 仍然会去执行上一次成功编译留下的旧 `.vvp`**。
+
+后果极其严重：**我在第 4、5 次尝试里得到的所有测量数字都可能是旧二进制的**，
+包括：
+- "CACHE=0 PASS 586 拍" / "519 拍"
+- "四个模式全部 PASS (519 拍)"
+- 各条 `[T n]` / `[C n]` trace 的周期位置
+
+也就是说，**第 4/5 次尝试里我基于这些数字做的"因果推断"是不可靠的**。
+第 9 节的 meta bug 是**代码阅读**发现的（可靠），但"修完 meta 仍 TIMEOUT"
+这个结论**可能只是旧二进制没更新**。
+
+### 11.2 根因链（每一环单独看都不显眼）
+
+1. `iverilog ... 2>&1 | grep -E "error" | head -3` —— 我经常只看前几条，
+   而真正的 `syntax error` 排在后面；某些命令里我还把 `grep -c` 的输出
+   误当成"错误数 0"。
+2. `vvp` **不会**因为 `.vvp` 是旧的而拒绝执行，也不提示。
+3. 我用 `python` 对 TB 做批量文本替换（加/删探针）时**没有每次断言替换成功**，
+   有几处 `.replace()` 静默失败，导致 `begin/end` 配对被破坏。
+4. 我把"加探针"和"改设计"混在同一轮里做，出错后无法区分是哪个环节坏的。
+
+### 11.3 强制纪律（写进工作方式，别再犯）
+
+```bash
+# 1) 编译必须显式检查退出码，绝不能只看 grep 的片段
+if ! iverilog -g2012 -Wall -Wno-timescale -Ptb_rv32i_core.IMPL=1 -I rtl/core \
+     -o build/sim/tb_rv32i_core.vvp <sources>; then
+  echo "COMPILE FAILED — 不要跑 vvp"; exit 1
+fi
+# 2) 或者干脆用 make，它会因编译失败而停（Makefile 依赖是正确处理的）
+make sim || exit 1
+# 3) 改 TB 时：每次 python 文本替换后断言 count==1
+assert s.count(old) == 1, f"replacement anchor not found: {old[:60]}"
+# 4) 探针只往文件里写（$fwrite），不要在一个 always 块里塞多条 $display
+```
+
+### 11.4 当前仓库状态（干净、可复现）
+
+- 工作树 = **HEAD 全绿**（`make check` 通过），未提交任何半成品；
+- `.wip-stage5/` 里的 `tb_rv32i_core.sv` **已损坏**（我重命名为
+  `tb_rv32i_core.broken.sv`），**不要直接用它**；
+- 补丁 `stage5-wip.patch` 里的 TB 部分同样不可信，**只应取其 RTL 部分**；
+- 各 Cache RTL 单文件（`i_cache.sv` / `d_cache.sv` / `cache_ctrl.sv` /
+  `line_mem.sv` / `mem_model.sv`）是独立文件，文本本身可用。
+
+### 11.5 下一步的正确起手式（重要）
+
+**先把测试平台重建干净，再谈 Cache。** 建议：
+
+1. 以 HEAD 的 `tb_rv32i_core.sv`（用 `mem_async`）为基线，**手工、小步**
+   改成"流水线核走 Cache、单周期核直连 `mem_async`"的双后端结构；
+   每改一处就 `make sim` 验证一次，**不要批量文本替换**；
+2. TB 稳定后先跑 `CACHE=0`，确认与阶段 1-4 基线**逐周期一致**；
+3. 再逐个打开 I$ / D$，用 `$fwrite` 把 `set/tag/meta/idx_q/tag_q/wo_q`
+   写到文件里排查（这些信号名在补丁的 RTL 里都有）；
+4. 最后做四模式全量 riscv-tests 比对。
+
+### 11.6 免责说明
+
+第 4、5 节里凡是**基于仿真数字**的结论（尤其"586 拍""四模式全 PASS"）
+请一律视为**未经证实**。基于**代码阅读**的结论（meta 部分写、
+`imem_ready` 未接 PC、`refill_rdy` 与 grant 相与、`line_mem` 地址相位、
+填充漏末拍）是可靠的，因为它们是从源码直接看出来的。
